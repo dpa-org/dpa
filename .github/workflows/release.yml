@@ -432,7 +432,7 @@ jobs:
           cp LICENSE NOTICE README.md README.zh-CN.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
-          lipo -verify_arch arm64 x86_64 "dist/$name/dpa"
+          lipo "dist/$name/dpa" -verify_arch arm64 x86_64
           lipo -info "dist/$name/dpa"
           ls -la dist
 
