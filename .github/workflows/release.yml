@@ -391,7 +391,10 @@ jobs:
   build-macos:
     name: build-macos
     needs: [quality]
-    runs-on: macos-latest
+    # macos-latest currently resolves to an arm64 runner, which can sit in the
+    # hosted queue for long periods. Build the universal binary on an Intel
+    # runner instead; lipo verifies that both slices are present.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
 
@@ -429,11 +432,12 @@ jobs:
           cp LICENSE NOTICE README.md README.zh-CN.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+          lipo -verify_arch arm64 x86_64 "dist/$name/dpa"
           lipo -info "dist/$name/dpa"
           ls -la dist
 
-      # macOS has no separate x86_64 runner here, but the universal binary
-      # contains both slices and runs natively on this (arm64) runner.
+      # The Intel slice runs natively here; lipo above verifies the arm64 slice
+      # is present in the universal binary.
       - name: Smoke test the artifact
         shell: bash
         run: |
