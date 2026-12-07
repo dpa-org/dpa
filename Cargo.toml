@@ -46,7 +46,7 @@ md-5 = "0.11"
 rand = "0.10"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 serde-saphyr = "2"
 sha1 = "0.11"
 sha2 = "0.11"

@@ -11,6 +11,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Migrated `bzip2` to 0.6 with its pure Rust backend, removing the C build
   dependency while preserving bzip2 compatibility tests.
 
+### Security
+
+- Updated `serde_json` to 1.0.157 to address `RawValue` validation and
+  recursion-limit bypass issues (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
+
 ## [1.0.0-rc3] - 2026-11-22
 
 ### Added
