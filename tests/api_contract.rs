@@ -52,6 +52,26 @@ fn registry_contract_is_stable() {
             "known op missing from registry: {known}"
         );
     }
+
+    // Public discovery/list surface: visible_ops hides engine-only control
+    // steps and stays in sync with the reserved-name / arg validation API.
+    let visible = ops::visible_ops();
+    assert!(
+        visible.iter().all(|op| op.name != "dpa:fork"),
+        "visible_ops must not expose engine control steps"
+    );
+    assert!(
+        !ops::OP_RESERVED_ARG_NAMES.is_empty()
+            && ops::OP_RESERVED_ARG_NAMES.contains(&"output_format"),
+        "reserved arg name contract must stay available to downstream hosts"
+    );
+    for op in &visible {
+        assert!(
+            ops::validate_op_args(op.args).is_ok(),
+            "visible op {} must pass public arg validation",
+            op.name
+        );
+    }
 }
 
 #[test]

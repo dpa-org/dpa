@@ -369,18 +369,117 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Common options accepted by `dpa op` in addition to the op's own arguments.
-/// Kept in one place so a collision with an op argument name can be detected
-/// before clap sees a duplicate.
-const OP_COMMON_FLAGS: &[&str] = &[
-    "input",
-    "output",
-    "output-format",
-    "hex",
-    "recursive",
-    "jobs",
-    "max-input-bytes",
-];
+/// The positional `INPUT...` argument registered ahead of the common options
+/// so it renders in clap's positionals section rather than under the common
+/// options heading.
+fn add_op_input_arg(cmd: clap::Command) -> clap::Command {
+    cmd.arg(
+        clap::Arg::new("input")
+            .num_args(0..)
+            .value_name("INPUT")
+            .help(i18n::t("cli.input_help")),
+    )
+}
+
+/// Register the common options accepted by `dpa op` in addition to the op's
+/// own arguments. Kept in one place so the reserved-name check below cannot
+/// drift from the actual clap ids / long flags.
+fn add_op_common_args(cmd: clap::Command) -> clap::Command {
+    // Common options, folded into a single "Common options" section (#26).
+    // `--hex` is a shorthand for `--output-format hex` (#10).
+    cmd.next_help_heading(i18n::t("cli.common_options_heading"))
+        .arg(
+            clap::Arg::new("output")
+                .short('o')
+                .long("output")
+                .help(i18n::t("cli.output_help")),
+        )
+        .arg(
+            clap::Arg::new("output_format")
+                .long("output-format")
+                .help(i18n::t("cli.output_format_help")),
+        )
+        .arg(
+            clap::Arg::new("hex")
+                .long("hex")
+                .action(clap::ArgAction::SetTrue)
+                .help(i18n::t("cli.hex_help")),
+        )
+        .arg(
+            clap::Arg::new("recursive")
+                .short('r')
+                .long("recursive")
+                .action(clap::ArgAction::SetTrue)
+                .help(i18n::t("cli.recursive_help")),
+        )
+        .arg(
+            clap::Arg::new("jobs")
+                .short('j')
+                .long("jobs")
+                .default_value("0")
+                .value_parser(parse_jobs)
+                .help(i18n::t("cli.jobs_help")),
+        )
+        .arg(
+            clap::Arg::new("max-input-bytes")
+                .long("max-input-bytes")
+                .value_parser(clap::value_parser!(usize))
+                .help(i18n::t("cli.max_input_bytes_help")),
+        )
+        .arg(
+            clap::Arg::new("max-step-output-bytes")
+                .long("max-step-output-bytes")
+                .value_parser(clap::value_parser!(usize))
+                .help(i18n::t("cli.max_step_output_bytes_help")),
+        )
+        .arg(
+            clap::Arg::new("explain")
+                .long("explain")
+                .action(clap::ArgAction::SetTrue)
+                .help(i18n::t("cli.explain_help")),
+        )
+}
+
+/// Names an op argument must not use on `dpa op`: clap ids and long flag names
+/// of every common option (they differ for `output_format` / `output-format`),
+/// plus clap's built-in help argument. Op arguments always register both a
+/// clap id and a long flag from the same name, so both sets matter.
+#[cfg(test)]
+fn op_reserved_arg_names() -> Vec<String> {
+    let cmd = add_op_common_args(add_op_input_arg(clap::Command::new("dpa op")));
+    let mut names: Vec<String> = cmd
+        .get_arguments()
+        .flat_map(|arg| {
+            std::iter::once(arg.get_id().as_str().to_string())
+                .chain(arg.get_long().map(|long| long.to_string()))
+        })
+        .chain(std::iter::once("help".to_string()))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Reject an op whose declared argument list collides with the common `dpa op`
+/// options or is otherwise malformed, before clap builds the dynamic parser
+/// (duplicate ids / long flags make clap panic).
+fn check_op_arg_names(op_name: &str, op_args: &[ops::ArgSpec]) -> anyhow::Result<()> {
+    match ops::validate_op_args(op_args) {
+        Ok(()) => Ok(()),
+        Err(ops::OpArgError::ReservedArg(name)) => Err(anyhow::anyhow!(
+            "{}",
+            i18n::tf("err.op_arg_reserved", &[name.as_str(), op_name])
+        )),
+        Err(ops::OpArgError::DuplicateArg(name)) => Err(anyhow::anyhow!(
+            "{}",
+            i18n::tf("err.op_arg_duplicate", &[op_name, name.as_str()])
+        )),
+        Err(ops::OpArgError::EmptyArgName) => Err(anyhow::anyhow!(
+            "{}",
+            i18n::tf("err.op_arg_empty", &[op_name])
+        )),
+    }
+}
 
 /// zh-CN help template for the dynamic op help (`dpa op <name> --help`).
 /// The static CLI uses `ZH_TEMPLATE` in cli.rs, but the dynamic command built
@@ -442,17 +541,9 @@ fn run_single_op(m: &clap::ArgMatches) -> anyhow::Result<()> {
     let cmd_name: &'static str = format!("dpa op {name}").leak();
     let mut cmd = clap::Command::new(cmd_name).no_binary_name(true);
 
-    // An op argument wins over a common flag of the same name; none collide
-    // today, and this keeps a future addition from panicking clap.
-    let op_arg_names: Vec<&str> = op.args.iter().map(|a| a.name).collect();
-    for reserved in OP_COMMON_FLAGS {
-        if op_arg_names.contains(reserved) {
-            return Err(anyhow::anyhow!(
-                "{}",
-                i18n::tf("err.op_arg_reserved", &[*reserved, op.name.as_str()])
-            ));
-        }
-    }
+    // Reject collisions with the common options before clap sees a duplicate id
+    // or long flag (clap panics while building the parser on duplicates).
+    check_op_arg_names(op.name.as_str(), op.args)?;
 
     // #26: op-specific arguments are declared first so they render at the top
     // of the help output; the shared options follow in their own section.
@@ -505,67 +596,8 @@ fn run_single_op(m: &clap::ArgMatches) -> anyhow::Result<()> {
             );
         }
     }
-    cmd = cmd.arg(
-        clap::Arg::new("input")
-            .num_args(0..)
-            .value_name("INPUT")
-            .help(i18n::t("cli.input_help")),
-    );
-
     // Common options, folded into a single "Common options" section (#26).
-    // `--hex` is a shorthand for `--output-format hex` (#10).
-    cmd = cmd
-        .next_help_heading(i18n::t("cli.common_options_heading"))
-        .arg(
-            clap::Arg::new("output")
-                .short('o')
-                .long("output")
-                .help(i18n::t("cli.output_help")),
-        )
-        .arg(
-            clap::Arg::new("output_format")
-                .long("output-format")
-                .help(i18n::t("cli.output_format_help")),
-        )
-        .arg(
-            clap::Arg::new("hex")
-                .long("hex")
-                .action(clap::ArgAction::SetTrue)
-                .help(i18n::t("cli.hex_help")),
-        )
-        .arg(
-            clap::Arg::new("recursive")
-                .short('r')
-                .long("recursive")
-                .action(clap::ArgAction::SetTrue)
-                .help(i18n::t("cli.recursive_help")),
-        )
-        .arg(
-            clap::Arg::new("jobs")
-                .short('j')
-                .long("jobs")
-                .default_value("0")
-                .value_parser(parse_jobs)
-                .help(i18n::t("cli.jobs_help")),
-        )
-        .arg(
-            clap::Arg::new("max-input-bytes")
-                .long("max-input-bytes")
-                .value_parser(clap::value_parser!(usize))
-                .help(i18n::t("cli.max_input_bytes_help")),
-        )
-        .arg(
-            clap::Arg::new("max-step-output-bytes")
-                .long("max-step-output-bytes")
-                .value_parser(clap::value_parser!(usize))
-                .help(i18n::t("cli.max_step_output_bytes_help")),
-        )
-        .arg(
-            clap::Arg::new("explain")
-                .long("explain")
-                .action(clap::ArgAction::SetTrue)
-                .help(i18n::t("cli.explain_help")),
-        );
+    cmd = add_op_common_args(add_op_input_arg(cmd));
 
     // An `Examples:` section (from the op registry's example
     // key) and the raw-output hint (for every op whose declared output is Raw,
@@ -713,4 +745,83 @@ fn run_single_op(m: &clap::ArgMatches) -> anyhow::Result<()> {
         parsed.get_flag("explain"),
         &cfg,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_names_match_clap_definition() {
+        let mut derived = op_reserved_arg_names();
+        derived.sort();
+        let mut constant: Vec<String> = ops::OP_RESERVED_ARG_NAMES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        constant.sort();
+        assert_eq!(
+            derived, constant,
+            "OP_RESERVED_ARG_NAMES drifted from the actual `dpa op` common options; \
+             update the library constant when adding/removing a common flag"
+        );
+    }
+
+    #[test]
+    fn reserved_common_arg_names_are_rejected() {
+        for name in [
+            "input",
+            "output",
+            "output_format",
+            "output-format",
+            "hex",
+            "recursive",
+            "jobs",
+            "max-input-bytes",
+            "max-step-output-bytes",
+            "explain",
+            "help",
+        ] {
+            let args = [ops::ArgSpec::new(name, false, "")];
+            let err = check_op_arg_names("plugin:test:reserved", &args).expect_err(&format!(
+                "{name} must be rejected as a reserved op argument"
+            ));
+            let msg = err.to_string();
+            assert!(
+                msg.contains(name),
+                "reserved-arg error for {name} should name it, got: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_reserved_plugin_arg_names_are_accepted() {
+        let args = [
+            ops::ArgSpec::new("in_format", false, ""),
+            ops::ArgSpec::new("out_format", false, ""),
+        ];
+        check_op_arg_names("plugin:test:ok", &args)
+            .expect("ordinary plugin arg names must not collide with common options");
+    }
+
+    #[test]
+    fn duplicate_and_empty_arg_names_are_rejected() {
+        let dup = [
+            ops::ArgSpec::new("x", false, ""),
+            ops::ArgSpec::new("x", true, ""),
+        ];
+        assert!(
+            check_op_arg_names("plugin:test:dup", &dup)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate")
+        );
+        let empty = [ops::ArgSpec::new("", false, "")];
+        assert!(
+            check_op_arg_names("plugin:test:empty", &empty)
+                .unwrap_err()
+                .to_string()
+                .contains("empty")
+        );
+    }
 }

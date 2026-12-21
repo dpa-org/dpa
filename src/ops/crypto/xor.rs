@@ -156,6 +156,12 @@ impl StreamingOp for XorStream {
                 Ok(out)
             }
             XorScheme::Cascade => {
+                // An empty write carries no input: keep the pending last byte
+                // until a real chunk (or finish) arrives, otherwise it would be
+                // keyed with 0 at the wrong boundary.
+                if chunk.is_empty() {
+                    return Ok(Vec::new());
+                }
                 let mut out = Vec::with_capacity(chunk.len() + 1);
                 if let Some(p) = self.pending.take() {
                     let next = chunk.first().copied().unwrap_or(0);

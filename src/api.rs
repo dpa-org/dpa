@@ -1,9 +1,8 @@
 //! Structured execution-result outlet: single-op execution and
 //! declaration-driven structured views.
 //!
-//! This module is the v1.0+ "structured outlet" minimal prototype. It adds
-//! two new entry points on top of the existing engine pipeline without
-//! touching the execution path itself:
+//! This module provides the "structured outlet" entry points on top of the
+//! existing engine pipeline without touching the execution path itself:
 //!
 //! * [`run_op`]  -  execute exactly one op by name (an engine-side single-step
 //!   flow), returning the raw pipeline bytes.

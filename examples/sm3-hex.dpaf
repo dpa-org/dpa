@@ -1,4 +1,5 @@
 # SM3 digest of a hex-encoded blob (hex in -> hex out).
+# Canonical DPA Flow extension: .dpaf (content is UTF-8 YAML).
 # Use case: quickly fingerprint a hex dump / binary snippet with SM3.
 name: sm3-hex
 description: hex decode -> SM3 digest -> hex encode

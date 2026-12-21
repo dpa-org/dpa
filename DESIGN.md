@@ -1,9 +1,9 @@
-# dpa — Project Plan
+# dpa — Design and Scope
 
-[简体中文](PLAN.zh-CN.md) | English
+[简体中文](DESIGN.zh-CN.md) | English
 
-This document records what dpa is, what it deliberately leaves out, and where it
-is going. Implementation rules live in [OPERATION_CONTRACT.md](OPERATION_CONTRACT.md),
+This document describes what dpa is, what it deliberately leaves out, and its
+design boundaries. Implementation rules live in [OPERATION_CONTRACT.md](OPERATION_CONTRACT.md),
 the plugin interface in [docs/PLUGIN.md](docs/PLUGIN.md), and released changes in
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -37,8 +37,8 @@ Out of scope:
   to verifying existing signatures. Generating keys or producing signatures is
   left to dedicated tools.
 - **Network features.** There is no remote registry and no network access at
-  run time. The `.dpaflow` package format and manifest API exist in the library
-  as groundwork, but the corresponding CLI surface is disabled.
+  run time. The `.dpaflow` package format and manifest API are available in the
+  library, while the corresponding CLI surface is disabled.
 - **A graphical interface.** The WebAssembly target is an engine binding, not a
   user interface.
 
@@ -92,28 +92,23 @@ boundaries between those tools.
 Writing this as a flow file is also the main cost: for a single step, a direct
 command is usually shorter.
 
-## 6. Status and limitations
+## 6. Scope boundaries
 
-- The operation set and the flow format are still new. `1.0.0` declares them
-  stable for the purpose of compatibility, not as a claim about maturity.
 - Operation coverage is uneven. Common steps are covered in depth; some areas
-  contain a few operations that are correct but shallow.
-- Discovery is manual. There is no site that documents every operation; `dpa
-  list`, `dpa list -s <keyword>`, and `dpa ops <name>` are the interface.
-- Performance has not been benchmarked publicly. The streaming design bounds
-  memory use, but throughput numbers are not published.
+  contain fewer operations.
+- Operation discovery is available through `dpa list`, `dpa list -s <keyword>`,
+  and `dpa ops <name>`, with a generated catalog in
+  [docs/ops-reference.md](docs/ops-reference.md).
+- Indicative throughput measurements for representative operations are in
+  [docs/benchmarks.md](docs/benchmarks.md).
 
-The long-term aim is a tool that is broadly useful for this kind of work. It is
-not that yet.
+## 7. Versioning
 
-## 7. Roadmap
-
-- **1.x**: additive changes only — new operations, new optional arguments, new
-  output forms, and performance work. Changing the meaning of a flow file or an
-  operation name would require `2.0`.
-- **Later**: more first-party plugins, a crates.io release, and the postponed
-  flow-sharing surface, once there is a concrete reason to move past
-  strictly-local operation.
+- **1.x** is additive: new operations, new optional arguments, new output forms,
+  and performance work. Changing the meaning of a flow file or an operation name
+  requires `2.0`.
+- The compatibility surface and downstream expectations are defined in
+  [docs/API_CONTRACT.md](docs/API_CONTRACT.md).
 
 ## 8. License and contributing
 

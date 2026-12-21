@@ -12,33 +12,30 @@ version = 2
 # (no longer configurable via a lint level). `unsound`/`unmaintained` control
 # the dependency scope that is checked; `yanked` is a lint level.
 #
-# Direct dependency `rsa` has an unfixed advisory (CVE-2025-46124, review item
-# D3-暂缓); `cargo deny check` therefore reports a failure until the ecosystem
-# ships a fix. That is expected: it stays in scope (the advisory is surfaced in
-# output) rather than being ignored or hard-blocking every build.
+# Direct dependency `rsa` has an unfixed advisory (RUSTSEC-2023-0071). It is
+# registered in the `ignore` list below with its decision reference so
+# `cargo deny check advisories` passes while the decision stays auditable;
+# remove the ignore entry once upstream ships a fix.
 yanked = "warn"
 unsound = "all"
 unmaintained = "all"
-# When a security advisory is not yet fixed upstream, file an issue rather
-# than disabling this check wholesale. Ignore-list entries must carry a comment
-# with the issue/decision reference.
+# When a security advisory has no upstream fix, document the impact boundary in
+# SECURITY.md rather than disabling these checks wholesale. Ignore-list entries
+# must carry a comment with the advisory ID.
 #
-# N1 closure (2026-10-19): D3-暂缓 advisory RUSTSEC-2023-0071 is explicitly
-# not fixed; registered here with SECURITY.md references so
-# `cargo deny check advisories` passes while the decision stays auditable.
-# RUSTSEC-2024-0449 was closed on 2026-10-25: the serde-saphyr migration replaced
-# serde_yaml_ng / unsafe-libyaml, so the advisory no longer
-# applies to the dependency tree (see SECURITY.md「已迁移修复」).
+# RUSTSEC-2023-0071 (rsa, Marvin timing side channel) is documented in
+# SECURITY.md; dpa uses rsa only for public-key parsing and verification.
+# RUSTSEC-2024-0449 was closed by the serde-saphyr migration, which removed
+# serde_yaml_ng / unsafe-libyaml from the dependency tree (see SECURITY.md).
 ignore = [
-    # RUSTSEC-2023-0071 (rsa 0.9.10, Marvin timing side channel): dpa uses rsa
-    # only for public-key parse/verify (no private-key ops, per Scope in
-    # SECURITY.md), so exposure is bounded; track upstream fix, re-evaluate on
-    # release. Decision: SECURITY.md / D3-暂缓.
+    # RUSTSEC-2023-0071 (rsa, Marvin timing side channel): dpa uses rsa only
+    # for public-key parsing and verification (no private-key ops; see
+    # SECURITY.md), so exposure is bounded; re-evaluate on each release.
     "RUSTSEC-2023-0071",
     # RUSTSEC-2026-0543 (chrono unmaintained): no known vulnerability is
     # associated with this maintenance advisory. dpa uses chrono only for
-    # local date/time formatting and arithmetic; migration to time/jiff is
-    # tracked as a dedicated compatibility change in SECURITY.md.
+    # local date/time formatting and arithmetic; the risk is documented in
+    # SECURITY.md.
     "RUSTSEC-2026-0543",
 ]
 

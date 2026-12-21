@@ -44,16 +44,34 @@ impl StreamingOp for RotStream {
     }
 }
 
+/// Whole-buffer non-streaming example: lowercase hex, declared output_kind=hex.
+fn hex_run(input: &[u8], _args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    Ok(out.into_bytes())
+}
+
 dpa_plugin! {
     version: 2,
     ops: [
         {
-            name: "dpa:plugin:rot",
+            name: "plugin:demo:rot",
             category: "plugin",
             description: "Rotate every byte by n (default 13)",
             args: ROT_ARGS,
             run: rot_run,
             stream: rot_stream,
+        },
+        {
+            name: "plugin:demo:hex",
+            category: "plugin",
+            description: "Lowercase hex encoding (whole-buffer op, output_kind hex)",
+            args: &[],
+            run: hex_run,
+            output_kind: "hex",
         },
     ],
 }

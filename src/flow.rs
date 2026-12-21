@@ -1,6 +1,7 @@
 //! Flow model and YAML parsing.
 //!
-//! Flows as code: a flow is a versionable YAML file - Git-friendly, reviewable, reusable.
+//! Flows as code: a flow is a versionable DPA Flow file (`.dpaf`, UTF-8 YAML) -
+//! Git-friendly, reviewable, reusable.
 
 use std::collections::HashMap;
 
@@ -38,6 +39,15 @@ where
     serde_saphyr::from_str_with_options(s, yaml_parse_options())
 }
 
+/// Serialize a flow document to block-style YAML text.
+///
+/// Uses the same YAML stack that parses flows (`serde-saphyr`), so the
+/// output re-parses through [`from_yaml`] to an equivalent [`Flow`]. Empty
+/// `args` maps are omitted and `meta.schema_version` is always emitted.
+pub fn to_yaml(flow: &Flow) -> anyhow::Result<String> {
+    serde_saphyr::to_string(flow).map_err(anyhow::Error::from)
+}
+
 /// Flow file structure.
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -51,7 +61,7 @@ pub struct Flow {
     pub output: Option<String>,
     #[serde(default)]
     pub steps: Vec<Step>,
-    /// Optional flow manifest (flow market prototype).
+    /// Optional flow manifest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<FlowMeta>,
 }
@@ -63,7 +73,7 @@ pub struct Flow {
 /// v1 (backward compatible); dpa always serializes the current version.
 pub const SUPPORTED_SCHEMA_VERSION: u64 = 1;
 
-/// Flow manifest: discovery metadata attached to a flow (flow market prototype).
+/// Flow manifest: discovery metadata attached to a flow.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowMeta {
@@ -494,5 +504,76 @@ steps:
             from_yaml::<Flow>(yaml).is_err(),
             "duplicate meta keys must be rejected"
         );
+    }
+
+    #[test]
+    fn to_yaml_roundtrips_flow_document() {
+        let yaml = r#"
+name: demo
+description: "round: trip"
+output: hex
+meta:
+  schema_version: 1
+  tags: [alpha, beta]
+steps:
+  - op: dpa:base64:decode
+  - op: dpa:replace
+    args:
+      from: "a: b"
+      to: "true"
+"#;
+        let flow: Flow = from_yaml(yaml).unwrap();
+        let text = to_yaml(&flow).unwrap();
+        assert!(
+            text.contains("steps:") && text.contains("- op: dpa:base64:decode"),
+            "expected block-style YAML, got:\n{text}"
+        );
+        let back: Flow = from_yaml(&text).unwrap();
+        assert_eq!(
+            serde_json::to_value(&flow).unwrap(),
+            serde_json::to_value(&back).unwrap()
+        );
+    }
+
+    #[test]
+    fn to_yaml_quotes_ambiguous_scalar_args() {
+        let mut flow = Flow::default();
+        let mut args = HashMap::new();
+        for (k, v) in [
+            ("b_true", "true"),
+            ("b_yes", "yes"),
+            ("i_num", "123"),
+            ("z_pad", "007"),
+            ("nil", "null"),
+            ("colon", "a: b"),
+            ("dash", "- x"),
+            ("hash", "x # y"),
+            ("quote", "it's \"q\""),
+            ("multi", "line1\nline2"),
+            ("empty", ""),
+            ("space", "  pad  "),
+            ("brack", "[1,2]"),
+            ("hex", "0x2A"),
+            ("percent", "%TEMP%"),
+        ] {
+            args.insert(k.to_string(), v.to_string());
+        }
+        flow.steps.push(Step {
+            op: "dpa:replace".into(),
+            args,
+        });
+        let text = to_yaml(&flow).unwrap();
+        let back: Flow = from_yaml(&text).unwrap();
+        assert_eq!(flow.steps[0].args, back.steps[0].args, "yaml was:\n{text}");
+    }
+
+    #[test]
+    fn json_value_shape_matches_document_contract() {
+        let flow: Flow = from_yaml("meta:\n  tags: [a]\nsteps:\n  - op: dpa:reverse\n").unwrap();
+        let v = serde_json::to_value(&flow).unwrap();
+        assert!(v.get("name").is_none());
+        assert!(v["steps"][0].get("args").is_none());
+        assert_eq!(v["meta"]["schema_version"], 1);
+        assert_eq!(v["meta"]["tags"], serde_json::json!(["a"]));
     }
 }

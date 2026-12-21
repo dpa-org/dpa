@@ -1,3 +1,4 @@
+# Canonical DPA Flow example (.dpaf; content is UTF-8 YAML).
 # 示例流程：演示主刀能力（流程即代码）。
 #
 # 输入：Hello 的十六进制（48656C6C6F）

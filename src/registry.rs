@@ -29,10 +29,7 @@ pub fn list_ops(
     // `fork` is an engine-level control step (see engine.rs): it must not show
     // up as an ordinary data op in listings. It stays fully available in flow
     // contexts (`dpa run` / `-e`), and `ops` / `op` lookups keep resolving it.
-    let all: Vec<&Op> = ops::all_ops()
-        .iter()
-        .filter(|o| o.name != "dpa:fork")
-        .collect();
+    let all: Vec<&Op> = ops::visible_ops();
 
     // Unknown category: fail fast with the real category set so the user can
     // correct the flag instead of getting an empty table.
@@ -254,7 +251,7 @@ pub fn op_not_found_with_suggestions(name: &str) -> String {
         return base;
     }
     let mut scored: Vec<(usize, &str)> = ops::all_ops()
-        .iter()
+        .into_iter()
         .map(|o| {
             let cand = o.name.strip_prefix("dpa:").unwrap_or(o.name.as_str());
             let cand_l = cand.to_lowercase();

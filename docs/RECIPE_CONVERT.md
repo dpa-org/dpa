@@ -35,7 +35,7 @@ apply when the converted output is executed with dpa.
 2. **Flow-control operations are passed through verbatim.** CyberChef flow
    control (`Fork`, `Merge`, `Jump`, `Register`, `Subsection`, etc.) is just an
    ordinary operation name to the conversion layer; no semantic expansion is
-   performed. dpa flows currently implement only the `fork` control step; the
+   performed. dpa flows implement only the `fork` control step; the
    rest must be rewritten by hand before they can run.
 3. **Argument semantics are not translated.** CyberChef arguments are positional
    arrays (string / number / boolean / null); dpa arguments are key-value maps.

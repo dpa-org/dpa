@@ -1267,10 +1267,7 @@ fn mpint_bits(b: &[u8]) -> usize {
 fn asn1_parse(input: &[u8], _args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
     let der: Vec<u8> = if looks_like_hex(input) {
         let text = std::str::from_utf8(input).map_err(|_| anyhow::anyhow!("invalid hex input"))?;
-        let cleaned: String = text
-            .chars()
-            .filter(|c| c.is_ascii_hexdigit() || c.is_ascii_whitespace())
-            .collect();
+        let cleaned: String = text.chars().filter(|c| c.is_ascii_hexdigit()).collect();
         hex::decode(cleaned).map_err(|e| anyhow::anyhow!("invalid hex input: {e}"))?
     } else {
         input.to_vec()
@@ -1284,12 +1281,8 @@ fn looks_like_hex(input: &[u8]) -> bool {
         return false;
     }
     let text = String::from_utf8_lossy(input);
-    let cleaned: String = text
-        .chars()
-        .filter(|c| c.is_ascii_hexdigit() || c.is_ascii_whitespace())
-        .collect();
-    !cleaned.is_empty()
-        && cleaned.len() == text.chars().filter(|c| !c.is_ascii_whitespace()).count()
+    let non_ws: Vec<char> = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    !non_ws.is_empty() && non_ws.iter().all(|c| c.is_ascii_hexdigit())
 }
 
 fn der_tag_name(tag: u8) -> &'static str {

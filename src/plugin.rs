@@ -7,6 +7,7 @@
 //! dpa_plugin_version() -> u32                    // must equal DPA_PLUGIN_ABI_VERSION
 //! dpa_plugin_op_count() -> usize
 //! dpa_plugin_op_name(i) / _category(i) / _description(i) / _args_json(i) -> *const c_char
+//! dpa_plugin_op_output_kind(i) -> *const c_char  // optional (ABI v2 compatible): bytes/utf8/json/yaml/hex
 //! dpa_plugin_op_run(name, in, in_len, args_json, &mut *mut u8, &mut usize) -> i32
 //! dpa_plugin_op_stream_init(name, args_json) -> *mut c_void
 //! dpa_plugin_op_stream_write(handle, in, in_len, &mut *mut u8, &mut usize) -> i32
@@ -28,12 +29,18 @@
 //! guard null pointers and report them through the same channel.
 //!
 //! Security: a plugin runs arbitrary native code inside the dpa process. Only
-//! load plugins you trust. Plugins are loaded from the default plugin
-//! directories at startup (the `plugins/` directory next to the executable,
-//! then the per-user plugin directory), plus any directory explicitly passed
-//! via `--plugins`. Loading is opt-out by simply not placing plugin binaries
-//! in those locations; the security responsibility stays with whoever put a
-//! plugin there (local by design, see docs/PLUGIN.md).
+//! load plugins you trust. Plugins are never discovered implicitly: only a
+//! directory explicitly passed via `--plugins <dir>` is loaded by default;
+//! `--discover-plugins` is the opt-in for scanning the conventional locations
+//! (the `plugins/` directory next to the executable, then the per-user plugin
+//! directory). The security responsibility stays with whoever put a plugin
+//! there (local by design, see docs/PLUGIN.md).
+//!
+//! Registry lifecycle: loaded plugins are appended to the op registry
+//! immediately (append-only, see `ops::append_plugin_ops`), so a plugin loaded
+//! after the built-in registry was first touched is still visible. Loading the
+//! same library twice in one process is a no-op; ops are never removed or
+//! unloaded.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -57,7 +64,9 @@ pub const DPA_PLUGIN_ABI_VERSION: u32 = 2;
 /// [`PluginOpEntry::new`] and dispatches all ABI calls against the entry table.
 #[allow(clippy::type_complexity)]
 pub struct PluginOpEntry {
-    /// Unique op identifier, namespaced: `dpa:<category>:<name>`.
+    /// Unique op identifier. Built-in ops use the `dpa:` namespace; plugin
+    /// ops choose their own prefix and must not shadow a built-in (a colliding
+    /// plugin op is skipped with a warning). Recommended: `plugin:<crate>:<name>`.
     pub name: &'static str,
     pub category: &'static str,
     pub description: &'static str,
@@ -66,6 +75,9 @@ pub struct PluginOpEntry {
     pub run: fn(&[u8], &HashMap<String, String>) -> anyhow::Result<Vec<u8>>,
     /// Optional streaming factory; `None` restricts the op to whole-buffer input.
     pub stream: Option<fn(&HashMap<String, String>) -> anyhow::Result<Box<dyn StreamingOp>>>,
+    /// Declared output kind (`bytes` / `utf8` / `json` / `yaml` / `hex`).
+    /// Exposed through the optional `dpa_plugin_op_output_kind(i)` symbol.
+    pub output_kind: &'static str,
     /// NUL-terminated C views (leaked for the plugin lifetime; the host reads them via CStr).
     /// Read by the `dpa_plugin!` export bridges; `#[allow]` because the macro
     /// expands in plugin crates, so the lib target reports them as unused.
@@ -75,6 +87,8 @@ pub struct PluginOpEntry {
     pub category_ptr: *const c_char,
     #[allow(dead_code)]
     pub description_ptr: *const c_char,
+    #[allow(dead_code)]
+    pub output_kind_ptr: *const c_char,
 }
 
 // Raw pointers inside; PluginOpEntry is only used behind & in the plugin-side
@@ -114,10 +128,23 @@ impl PluginOpEntry {
             args,
             run,
             stream,
+            output_kind: "bytes",
             name_ptr: leak_c(name),
             category_ptr: leak_c(category),
             description_ptr: leak_c(description),
+            output_kind_ptr: leak_c("bytes"),
         }
+    }
+
+    /// Declare a non-default output kind (`bytes` / `utf8` / `json` / `yaml` /
+    /// `hex`); unknown values fall back to `bytes` on the host side.
+    pub fn with_output_kind(mut self, kind: &'static str) -> Self {
+        let leak_c = |s: &str| -> *const c_char {
+            Box::leak(format!("{}\0", s).into_boxed_str()).as_ptr() as *const c_char
+        };
+        self.output_kind = kind;
+        self.output_kind_ptr = leak_c(kind);
+        self
     }
 }
 
@@ -212,6 +239,9 @@ pub fn parse_args_json(s: &str) -> anyhow::Result<HashMap<String, String>> {
 struct LoadedPlugin {
     _lib: Library,
     ops: Vec<PluginLoadedOp>,
+    /// Canonical path of the loaded library; used to make repeated
+    /// `load_plugins` calls on the same directory idempotent.
+    path: PathBuf,
 }
 
 /// Host-side mirror of a plugin op with the resolved ABI function pointers.
@@ -237,6 +267,9 @@ struct PluginLoadedOp {
     stream_free: Option<unsafe extern "C" fn(*mut c_void)>,
     last_error: Option<unsafe extern "C" fn() -> *const c_char>,
     buf_free: unsafe extern "C" fn(*mut u8, usize),
+    /// Declared output kind from the optional `dpa_plugin_op_output_kind(i)`
+    /// symbol; `Bytes` when absent, null or unrecognized.
+    output_kind: crate::ops::OutputKind,
 }
 
 /// Process-wide registry of loaded plugins (populated by [`load_plugins`]).
@@ -266,8 +299,16 @@ fn file_sha256(path: &Path) -> anyhow::Result<String> {
 }
 
 /// Load every shared library in `dir` as a dpa plugin. A failing plugin is
-/// skipped with a warning on stderr; returns the number of successfully loaded
-/// plugins. Missing directories are treated as "nothing to load" (no error).
+/// skipped with a warning on stderr; returns the number of ops appended to the
+/// visible registry. Missing directories are treated as "nothing to load" (no
+/// error). Libraries already loaded into this process (same canonical path)
+/// are skipped, so repeating this call on the same directory is a no-op
+/// (returns 0 for the already-loaded set).
+///
+/// Ops are appended to the process-wide registry as each library loads, so
+/// calling this after the registry was first read still registers the plugin
+/// ops (append-only; a name that collides with a built-in or an earlier
+/// plugin op is skipped with a warning).
 ///
 /// On first use the directory's SHA-256
 /// manifest is generated; afterwards only plugins whose hash matches the
@@ -306,6 +347,13 @@ pub fn load_plugins(dir: &Path) -> anyhow::Result<usize> {
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
+        // Idempotent: a library already loaded into this process (same
+        // canonical path) is skipped, so repeating `load_plugins(dir)` does not
+        // duplicate plugins or their ops.
+        let identity = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        if reg.iter().any(|p| p.path == identity) {
+            continue;
+        }
         if hash_enforced {
             let Some(recorded) = known.get(&name) else {
                 eprintln!(
@@ -341,9 +389,14 @@ pub fn load_plugins(dir: &Path) -> anyhow::Result<usize> {
                 }
             }
         }
-        match load_one(path) {
+        match load_one(path, identity) {
             Ok(p) => {
-                loaded += p.ops.len();
+                // Build the op table and append it to the process-wide visible
+                // registry right away. This works whether the built-in op
+                // registry was already touched or not, and whether the plugin
+                // is loaded at CLI startup or later by a library host.
+                let ops = plugin_to_ops(&p);
+                loaded += crate::ops::append_plugin_ops(ops);
                 reg.push(p);
             }
             Err(e) => {
@@ -434,7 +487,7 @@ pub fn load_default_plugins() -> anyhow::Result<usize> {
 }
 
 /// Load a single plugin library and mirror its ops.
-fn load_one(path: &Path) -> anyhow::Result<LoadedPlugin> {
+fn load_one(path: &Path, identity: PathBuf) -> anyhow::Result<LoadedPlugin> {
     unsafe {
         let lib = Library::new(path)?;
         let version: libloading::Symbol<unsafe extern "C" fn() -> u32> =
@@ -496,6 +549,11 @@ fn load_one(path: &Path) -> anyhow::Result<LoadedPlugin> {
         // failures just carry no description).
         let last_error: Option<libloading::Symbol<unsafe extern "C" fn() -> *const c_char>> =
             lib.get(b"dpa_plugin_last_error").ok();
+        // Optional output-kind metadata (ABI v2 compatible: old plugins simply
+        // omit the symbol and their ops keep the historical `bytes` kind).
+        let get_output_kind: Option<
+            libloading::Symbol<unsafe extern "C" fn(usize) -> *const c_char>,
+        > = lib.get(b"dpa_plugin_op_output_kind").ok();
 
         let stream = match (&stream_init, &stream_write, &stream_finish, &stream_free) {
             (Some(a), Some(b), Some(c), Some(d)) => Some((**a, **b, **c, **d)),
@@ -535,6 +593,18 @@ fn load_one(path: &Path) -> anyhow::Result<LoadedPlugin> {
             } else {
                 CStr::from_ptr(args_ptr).to_string_lossy().into_owned()
             };
+            let output_kind = match &get_output_kind {
+                Some(f) => {
+                    let p = f(i);
+                    if p.is_null() {
+                        crate::ops::OutputKind::Bytes
+                    } else {
+                        let raw = CStr::from_ptr(p).to_string_lossy();
+                        crate::ops::OutputKind::parse(&raw).unwrap_or(crate::ops::OutputKind::Bytes)
+                    }
+                }
+                None => crate::ops::OutputKind::Bytes,
+            };
             let args = match parse_args_spec_json(&args_json) {
                 Ok(v) => Box::leak(v.into_boxed_slice()),
                 Err(e) => {
@@ -562,107 +632,107 @@ fn load_one(path: &Path) -> anyhow::Result<LoadedPlugin> {
                 stream_free: stream.map(|(_, _, _, d)| d),
                 last_error: last_error.as_ref().map(|s| **s),
                 buf_free: *buf_free,
+                output_kind,
             });
         }
         if ops.is_empty() {
             anyhow::bail!("{}", i18n::t("err.plugin_no_ops"));
         }
-        Ok(LoadedPlugin { _lib: lib, ops })
+        Ok(LoadedPlugin {
+            _lib: lib,
+            ops,
+            path: identity,
+        })
     }
 }
 
-/// Build dpa `Op`s for every loaded plugin op. Called exactly once by the
-/// process-wide registry in `ops::mod`. The plugin
-/// registry is immutable after [`load_plugins`], so the returned table is
-/// materialized once and owned by the registry - no per-call `Box::leak` of
-/// `&'static str` metadata. Op metadata is owned (`String`).
-pub(crate) fn plugin_ops_vec() -> Vec<Op> {
-    build_plugin_ops()
-}
-
-fn build_plugin_ops() -> Vec<Op> {
-    let reg = registry().lock().unwrap();
+/// Build the dpa `Op` table for one loaded plugin. Called when the plugin
+/// finishes loading so its ops can be appended to the process-wide registry
+/// (`ops::append_plugin_ops`). Metadata is owned (`String`); `args` is the
+/// already-leaked static slice carried by the loaded op.
+fn plugin_to_ops(plugin: &LoadedPlugin) -> Vec<Op> {
     let mut out = Vec::new();
-    for plugin in reg.iter() {
-        for op in &plugin.ops {
-            let name = op.name.clone();
-            let category = op.category.clone();
-            let description = op.description.clone();
-            let run_ptr = op.run;
-            let buf_free = op.buf_free;
+    for op in &plugin.ops {
+        let name = op.name.clone();
+        let category = op.category.clone();
+        let description = op.description.clone();
+        let run_ptr = op.run;
+        let buf_free = op.buf_free;
+        let last_error = op.last_error;
+        // A CString build failure (embedded NUL) used to be
+        // swallowed, registering an op whose host bridge would receive an
+        // empty name. Skip the op and surface the problem instead.
+        let name_c = match CString::new(op.name.clone()) {
+            Ok(v) => v,
+            Err(_) => {
+                eprintln!(
+                    "dpa: skip plugin op `{}`: name contains an embedded NUL byte",
+                    op.name
+                );
+                continue;
+            }
+        };
+        let run_name_c = name_c.clone();
+        let run = Box::new(move |input: &[u8], args: &HashMap<String, String>| {
+            call_plugin_run(
+                run_name_c.as_ptr(),
+                run_ptr,
+                buf_free,
+                last_error,
+                input,
+                args,
+            )
+        });
+        let stream = op.stream_init.map(|init| {
+            // ABI guarantees all-or-nothing: if stream_init exists, the
+            // three companion functions are present too.
+            let write = op.stream_write.unwrap();
+            let finish = op.stream_finish.unwrap();
+            let free = op.stream_free.unwrap();
             let last_error = op.last_error;
-            // A CString build failure (embedded NUL) used to be
-            // swallowed, registering an op whose host bridge would receive an
-            // empty name. Skip the op and surface the problem instead.
-            let name_c = match CString::new(op.name.clone()) {
-                Ok(v) => v,
-                Err(_) => {
-                    eprintln!(
-                        "dpa: skip plugin op `{}`: name contains an embedded NUL byte",
-                        op.name
-                    );
-                    continue;
-                }
-            };
-            let run_name_c = name_c.clone();
-            let run = Box::new(move |input: &[u8], args: &HashMap<String, String>| {
-                call_plugin_run(
-                    run_name_c.as_ptr(),
-                    run_ptr,
-                    buf_free,
-                    last_error,
-                    input,
-                    args,
-                )
-            });
-            let stream = op.stream_init.map(|init| {
-                // ABI guarantees all-or-nothing: if stream_init exists, the
-                // three companion functions are present too.
-                let write = op.stream_write.unwrap();
-                let finish = op.stream_finish.unwrap();
-                let free = op.stream_free.unwrap();
-                let last_error = op.last_error;
-                let name_c = name_c.clone();
-                let factory: StreamFactory = Box::new(move |args: &HashMap<String, String>| {
-                    let args_json = serde_json::to_string(args)?;
-                    let c_args = CString::new(args_json)?;
-                    let h = unsafe { init(name_c.as_ptr(), c_args.as_ptr()) };
-                    if h.is_null() {
-                        let detail = last_error_msg(last_error);
-                        if detail.is_empty() {
-                            anyhow::bail!("{}", i18n::t("err.plugin_stream_init_failed"));
-                        }
-                        anyhow::bail!("{}: {}", i18n::t("err.plugin_stream_init_failed"), detail);
+            let name_c = name_c.clone();
+            let factory: StreamFactory = Box::new(move |args: &HashMap<String, String>| {
+                let args_json = serde_json::to_string(args)?;
+                let c_args = CString::new(args_json)?;
+                let h = unsafe { init(name_c.as_ptr(), c_args.as_ptr()) };
+                if h.is_null() {
+                    let detail = last_error_msg(last_error);
+                    // A null handle with no error means this op entry has no
+                    // streaming factory (optional `stream` omitted in the
+                    // macro): fall back to BarrierStream instead of failing.
+                    if detail.is_empty() {
+                        return Ok(None);
                     }
-                    Ok(Box::new(PluginStream {
-                        h,
-                        write,
-                        finish,
-                        free,
-                        last_error,
-                        buf_free,
-                    }))
-                });
-                factory
+                    anyhow::bail!("{}: {}", i18n::t("err.plugin_stream_init_failed"), detail);
+                }
+                Ok(Some(Box::new(PluginStream {
+                    h,
+                    write,
+                    finish,
+                    free,
+                    last_error,
+                    buf_free,
+                })))
             });
-            let (family, kind) = crate::ops::derive_family_kind(&name, &category);
-            let level = crate::ops::derive_level(&kind);
-            out.push(Op {
-                name,
-                category,
-                family,
-                kind,
-                level,
-                input: crate::ops::OpIO::Unspecified,
-                output: crate::ops::OpIO::Unspecified,
-                output_kind: crate::ops::OutputKind::Bytes,
-                description,
-                example: None,
-                args: op.args,
-                run,
-                stream,
-            });
-        }
+            factory
+        });
+        let (family, kind) = crate::ops::derive_family_kind(&name, &category);
+        let level = crate::ops::derive_level(&kind);
+        out.push(Op {
+            name,
+            category,
+            family,
+            kind,
+            level,
+            input: crate::ops::OpIO::Unspecified,
+            output: crate::ops::OpIO::Unspecified,
+            output_kind: op.output_kind,
+            description,
+            example: None,
+            args: op.args,
+            run,
+            stream,
+        });
     }
     out
 }
@@ -803,7 +873,7 @@ impl Drop for PluginStream {
 ///     version: 2,
 ///     ops: [
 ///         {
-///             name: "dpa:plugin:rot13",
+///             name: "plugin:demo:rot13",
 ///             category: "plugin",
 ///             description: "Rotate every byte by 13",
 ///             args: [],
@@ -819,27 +889,59 @@ impl Drop for PluginStream {
 /// stream/buf_free) shared by every op, dispatching on the op name.
 #[macro_export]
 macro_rules! dpa_plugin {
-    // Op entry WITH an explicit streaming factory.
     (
         version: $ver:expr,
-        ops: [ $( { name: $name:expr, category: $cat:expr, description: $desc:expr, args: $args:expr, run: $run:expr, stream: $stream:expr $(,)* } ),* $(,)? ] $(,)?
+        ops: [ $($ops:tt)* ] $(,)?
     ) => {
-        $crate::_dpa_plugin_body!($ver; $($name, $cat, $desc, $args, $run, Some($stream as fn(&::std::collections::HashMap<::std::string::String, ::std::string::String>) -> ::anyhow::Result<::std::boxed::Box<dyn $crate::ops::StreamingOp>>);)*);
+        $crate::_dpa_plugin_munch!($ver; []; $($ops)*);
     };
-    // Op entry WITHOUT a streaming factory (whole-buffer only).
-    (
-        version: $ver:expr,
-        ops: [ $( { name: $name:expr, category: $cat:expr, description: $desc:expr, args: $args:expr, run: $run:expr $(,)* } ),* $(,)? ] $(,)?
-    ) => {
-        $crate::_dpa_plugin_body!($ver; $($name, $cat, $desc, $args, $run, None;)*);
+}
+
+/// TT muncher behind `dpa_plugin!`: walks one `{ ... }` entry at a time so
+/// `stream` and `output_kind` are independently optional per op. This allows a
+/// single plugin to mix streaming and whole-buffer ops (the old two-arm macro
+/// required every op to either have a stream or not).
+#[macro_export]
+macro_rules! _dpa_plugin_munch {
+    // ---- stream + output_kind ----
+    ($ver:expr; [ $($acc:tt)* ]; { name: $name:expr, category: $cat:expr, description: $desc:expr, args: $args:expr, run: $run:expr, stream: $stream:expr, output_kind: $ok:expr $(,)* }, $($rest:tt)*) => {
+        $crate::_dpa_plugin_munch!($ver; [$($acc)* $name, $cat, $desc, $args, $run, Some($stream as fn(&::std::collections::HashMap<::std::string::String, ::std::string::String>) -> ::anyhow::Result<::std::boxed::Box<dyn $crate::ops::StreamingOp>>), $ok;]; $($rest)*);
+    };
+    ($ver:expr; [ $($acc:tt)* ]; { name: $name:expr, category: $cat:expr, description: $desc:expr, args: $args:expr, run: $run:expr, stream: $stream:expr, output_kind: $ok:expr $(,)* }) => {
+        $crate::_dpa_plugin_body!($ver; $($acc)* $name, $cat, $desc, $args, $run, Some($stream as fn(&::std::collections::HashMap<::std::string::String, ::std::string::String>) -> ::anyhow::Result<::std::boxed::Box<dyn $crate::ops::StreamingOp>>), $ok;);
+    };
+    // ---- stream only (output_kind defaults to bytes) ----
+    ($ver:expr; [ $($acc:tt)* ]; { name: $name:expr, category: $cat:expr, description: $desc:expr, args: $args:expr, run: $run:expr, stream: $stream:expr $(,)* }, $($rest:tt)*) => {
+        $crate::_dpa_plugin_munch!($ver; [$($acc)* $name, $cat, $desc, $args, $run, Some($stream as fn(&::std::collections::HashMap<::std::string::String, ::std::string::String>) -> ::anyhow::Result<::std::boxed::Box<dyn $crate::ops::StreamingOp>>), "bytes";]; $($rest)*);
+    };
+    ($ver:expr; [ $($acc:tt)* ]; { name: $name:expr, category: $cat:expr, description: $desc:expr, args: $args:expr, run: $run:expr, stream: $stream:expr $(,)* }) => {
+        $crate::_dpa_plugin_body!($ver; $($acc)* $name, $cat, $desc, $args, $run, Some($stream as fn(&::std::collections::HashMap<::std::string::String, ::std::string::String>) -> ::anyhow::Result<::std::boxed::Box<dyn $crate::ops::StreamingOp>>), "bytes";);
+    };
+    // ---- output_kind only (whole-buffer op) ----
+    ($ver:expr; [ $($acc:tt)* ]; { name: $name:expr, category: $cat:expr, description: $desc:expr, args: $args:expr, run: $run:expr, output_kind: $ok:expr $(,)* }, $($rest:tt)*) => {
+        $crate::_dpa_plugin_munch!($ver; [$($acc)* $name, $cat, $desc, $args, $run, None, $ok;]; $($rest)*);
+    };
+    ($ver:expr; [ $($acc:tt)* ]; { name: $name:expr, category: $cat:expr, description: $desc:expr, args: $args:expr, run: $run:expr, output_kind: $ok:expr $(,)* }) => {
+        $crate::_dpa_plugin_body!($ver; $($acc)* $name, $cat, $desc, $args, $run, None, $ok;);
+    };
+    // ---- neither (whole-buffer op, bytes output) ----
+    ($ver:expr; [ $($acc:tt)* ]; { name: $name:expr, category: $cat:expr, description: $desc:expr, args: $args:expr, run: $run:expr $(,)* }, $($rest:tt)*) => {
+        $crate::_dpa_plugin_munch!($ver; [$($acc)* $name, $cat, $desc, $args, $run, None, "bytes";]; $($rest)*);
+    };
+    ($ver:expr; [ $($acc:tt)* ]; { name: $name:expr, category: $cat:expr, description: $desc:expr, args: $args:expr, run: $run:expr $(,)* }) => {
+        $crate::_dpa_plugin_body!($ver; $($acc)* $name, $cat, $desc, $args, $run, None, "bytes";);
+    };
+    // ---- end of entries ----
+    ($ver:expr; [ $($acc:tt)* ]; ) => {
+        $crate::_dpa_plugin_body!($ver; $($acc)*);
     };
 }
 
 /// Shared body of the `dpa_plugin!` export macro. `$stream` is an
-/// `Option<StreamFactory>` per op.
+/// `Option<StreamFactory>` and `$ok` the declared output kind per op.
 #[macro_export]
 macro_rules! _dpa_plugin_body {
-    ($ver:expr; $( $name:expr, $cat:expr, $desc:expr, $args:expr, $run:expr, $stream:expr ; )*) => {
+    ($ver:expr; $( $name:expr, $cat:expr, $desc:expr, $args:expr, $run:expr, $stream:expr, $ok:expr ; )*) => {
         const _DPA_PLUGIN_ABI_VERSION: u32 = $ver;
 
         // ABI v2 error channel: the most recent error description, kept per
@@ -884,7 +986,7 @@ macro_rules! _dpa_plugin_body {
                             $args,
                             $run,
                             $stream
-                        ),
+                        ).with_output_kind($ok),
                     )*
                 ]
             })
@@ -912,6 +1014,14 @@ macro_rules! _dpa_plugin_body {
         #[allow(clippy::not_unsafe_ptr_arg_deref)]
         pub extern "C" fn dpa_plugin_op_category(i: usize) -> *const ::std::ffi::c_char {
             _dpa_plugin_ops().get(i).map_or(::std::ptr::null(), |e| e.category_ptr)
+        }
+
+        #[unsafe(no_mangle)]
+        #[allow(clippy::not_unsafe_ptr_arg_deref)]
+        pub extern "C" fn dpa_plugin_op_output_kind(i: usize) -> *const ::std::ffi::c_char {
+            _dpa_plugin_ops()
+                .get(i)
+                .map_or(::std::ptr::null(), |e| e.output_kind_ptr)
         }
 
         #[unsafe(no_mangle)]
@@ -1021,7 +1131,9 @@ macro_rules! _dpa_plugin_body {
                 return ::std::ptr::null_mut();
             };
             let Some(make) = entry.stream else {
-                _dpa_plugin_set_error(::std::format!("dpa_plugin_op_stream_init: op {} has no streaming factory", unsafe { ::std::ffi::CStr::from_ptr(name) }.to_string_lossy()));
+                // No streaming factory for this entry: null without an error
+                // tells the host to use its BarrierStream fallback.
+                _dpa_plugin_clear_error();
                 return ::std::ptr::null_mut();
             };
             let args = unsafe { ::std::ffi::CStr::from_ptr(args_json) }.to_string_lossy();
@@ -1169,12 +1281,27 @@ macro_rules! _dpa_plugin_body {
 mod tests {
     use std::collections::HashMap;
 
+    use crate::ops::StreamingOp;
+
     fn panic_run(_input: &[u8], _args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
         panic!("boom from plugin op");
     }
 
     fn ok_run(_input: &[u8], _args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
         Ok(b"ok".to_vec())
+    }
+
+    struct NoopStream;
+    impl StreamingOp for NoopStream {
+        fn write(&mut self, chunk: &[u8]) -> anyhow::Result<Vec<u8>> {
+            Ok(chunk.to_vec())
+        }
+        fn finish(&mut self) -> anyhow::Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+    }
+    fn ok_stream(_args: &HashMap<String, String>) -> anyhow::Result<Box<dyn StreamingOp>> {
+        Ok(Box::new(NoopStream))
     }
 
     dpa_plugin! {
@@ -1194,7 +1321,62 @@ mod tests {
                 args: &[],
                 run: ok_run,
             },
+            {
+                name: "dpa:test:text",
+                category: "test",
+                description: "streaming op declaring utf8 output",
+                args: &[],
+                run: ok_run,
+                stream: ok_stream,
+                output_kind: "utf8",
+            },
+            {
+                name: "dpa:test:json",
+                category: "test",
+                description: "whole-buffer op declaring json output",
+                args: &[],
+                run: ok_run,
+                output_kind: "json",
+            },
         ],
+    }
+
+    fn output_kind_at(i: usize) -> String {
+        let p = dpa_plugin_op_output_kind(i);
+        assert!(!p.is_null(), "missing output_kind for index {i}");
+        unsafe { std::ffi::CStr::from_ptr(p) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn mixed_stream_and_output_kind_entries_export_metadata() {
+        assert_eq!(dpa_plugin_op_count(), 4);
+        assert_eq!(output_kind_at(0), "bytes");
+        assert_eq!(output_kind_at(1), "bytes");
+        assert_eq!(output_kind_at(2), "utf8");
+        assert_eq!(output_kind_at(3), "json");
+        assert!(dpa_plugin_op_output_kind(99).is_null());
+    }
+
+    #[test]
+    fn non_streaming_entry_stream_init_is_null_without_error() {
+        let name = std::ffi::CString::new("dpa:test:ok").unwrap();
+        let args = std::ffi::CString::new("{}").unwrap();
+        let h = dpa_plugin_op_stream_init(name.as_ptr(), args.as_ptr());
+        assert!(
+            h.is_null(),
+            "entry without a stream factory must return null"
+        );
+        assert!(
+            last_error_text().is_empty(),
+            "no-stream entry must not set an error, got: {}",
+            last_error_text()
+        );
+        let stream_name = std::ffi::CString::new("dpa:test:text").unwrap();
+        let hs = dpa_plugin_op_stream_init(stream_name.as_ptr(), args.as_ptr());
+        assert!(!hs.is_null(), "streaming entry must still create a handler");
+        dpa_plugin_op_stream_free(hs);
     }
 
     fn last_error_text() -> String {

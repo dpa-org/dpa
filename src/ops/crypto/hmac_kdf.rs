@@ -425,6 +425,9 @@ pub(crate) fn pbkdf2(input: &[u8], args: &HashMap<String, String>) -> anyhow::Re
         Some(s) => parse_key(s)?,
     };
     let iterations = parse_u64_arg(args, "iterations", 10_000)?;
+    if iterations == 0 {
+        anyhow::bail!("{}", crate::i18n::t("err.kdf_iterations_zero"));
+    }
     if iterations > u32::MAX as u64 {
         anyhow::bail!(
             "{}",

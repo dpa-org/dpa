@@ -8,6 +8,6 @@
 ; can still leak into the export table.
 ;
 ; An explicit /DEF: with an EMPTY EXPORTS section hides every symbol, keeping
-; the DLL export surface at zero. Any future dpa_ffi contract MUST be listed
-; here explicitly (and covered by tests/plugin_smoke.rs).
+; the DLL export surface at zero. Any C ABI export MUST be listed here
+; explicitly (and covered by tests/plugin_smoke.rs).
 EXPORTS

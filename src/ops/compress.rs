@@ -247,6 +247,12 @@ struct GzipHeaderOpts {
 fn parse_gzip_header_opts(args: &HashMap<String, String>) -> anyhow::Result<GzipHeaderOpts> {
     let filename = args.get("filename").filter(|s| !s.is_empty()).cloned();
     let comment = args.get("comment").filter(|s| !s.is_empty()).cloned();
+    if filename.as_deref().is_some_and(|s| s.contains('\0')) {
+        anyhow::bail!("{}", i18n::t("err.gzip_filename_nul"));
+    }
+    if comment.as_deref().is_some_and(|s| s.contains('\0')) {
+        anyhow::bail!("{}", i18n::t("err.gzip_comment_nul"));
+    }
     let mtime = match args.get("timestamp").filter(|s| !s.is_empty()) {
         Some(ts) => ts
             .parse()
@@ -425,8 +431,13 @@ fn status_reason(s: Status) -> &'static str {
 }
 
 /// Feed a whole chunk into the compressor and return the incremental output.
+///
+/// An empty chunk (a legal streaming split) feeds nothing and must return no
+/// output: miniz reports `BufError` with zero progress for `FlushCompress::None`
+/// on an empty slice, which must not be mistaken for "output buffer too small"
+/// (that used to grow the output buffer until the process ran out of memory).
 fn pump_compress(comp: &mut Compress, input: &mut &[u8], out: &mut Vec<u8>) -> anyhow::Result<()> {
-    loop {
+    while !input.is_empty() {
         // compress_vec only writes into spare capacity and never grows the Vec; reserve first.
         out.reserve(64 * 1024);
         let before = comp.total_in();
@@ -439,7 +450,10 @@ fn pump_compress(comp: &mut Compress, input: &mut &[u8], out: &mut Vec<u8>) -> a
                 )
             })?;
         let consumed = (comp.total_in() - before) as usize;
-        if consumed == 0 && status != Status::StreamEnd {
+        if consumed == 0 {
+            if status == Status::StreamEnd {
+                break;
+            }
             if status == Status::BufError {
                 // miniz requires enough space for the flushed output at once; keep growing while it is short.
                 out.reserve(out.capacity().max(64 * 1024));
@@ -451,7 +465,7 @@ fn pump_compress(comp: &mut Compress, input: &mut &[u8], out: &mut Vec<u8>) -> a
             );
         }
         *input = &input[consumed..];
-        if status == Status::StreamEnd || input.is_empty() {
+        if status == Status::StreamEnd {
             break;
         }
     }

@@ -35,10 +35,10 @@ wasm-bindgen --target web --out-dir pkg \
 | `run_batch` | `run_batch(flowYaml, items, outputFormat?) -> Uint8Array[]` | 每个输入一个输出，按顺序 |
 | `run_op` | `run_op(name, args?, data) -> Uint8Array` | 按名称执行单个 op；`args` 为普通对象 |
 | `inspect` | `inspect(flowYaml, data, outputKind?) -> Uint8Array \| string \| object` | 最终结果的结构化视图 |
-| `list_ops` | `list_ops(category?) -> string` | JSON 数组，含完整 schema 元数据 |
+| `list_ops` | `list_ops(category?) -> string` | JSON 数组，含完整 schema 元数据（仅用户可见操作，不含隐藏的 `dpa:fork`） |
 | `op` | `op(name) -> string \| null` | JSON 对象（含完整 schema 元数据）或 null |
 | `version` | `version() -> string` | 包版本 |
-| `meta` | `meta() -> string` | `{version, schema_version, ops_total, categories}` |
+| `meta` | `meta() -> string` | `{version, schema_version, ops_total, categories}`（`ops_total` 统计用户可见操作数） |
 | `set_max_input_bytes` | `set_max_input_bytes(n) -> void` | `0` 表示不限制 |
 | `set_max_step_output_bytes` | `set_max_step_output_bytes(n) -> void` | `0` 表示不限制 |
 | `set_verbose` | `set_verbose(on) -> void` | 每步字节统计 |
@@ -138,7 +138,7 @@ console.log(new TextDecoder().decode(out)); // 68656c6c6f
 // 单 op + 结构化视图 + 能力探测
 const h = run_op("dpa:hex:encode", {}, new Uint8Array([0x01, 0x02]));
 console.log(h); // Uint8Array [49, 50, 48, 50] ("0102")
-console.log(meta()); // {"version":"...","schema_version":1,"ops_total":233,"categories":[...]}
+console.log(meta()); // {"version":"...","schema_version":1,"ops_total":224,"categories":[...]}
 ```
 
 ## 限制

@@ -50,10 +50,11 @@ The engine applies the following controls when processing untrusted input:
   255-block bound.
 - **Secret-material redaction.** `dpa:pem` decode errors never echo input
   samples, so secret material cannot leak into stderr or logs.
-- **Environment whitelist.** `env:`-sourced step arguments are resolved only
-  from variables explicitly listed with `--allow-env NAME,...`; without the
-  flag the engine preserves its legacy behavior and does not read the
-  environment.
+- **Environment whitelist.** When a run is started with `--allow-env NAME,...`,
+  `env:`-sourced step arguments are resolved only from the listed variables; a
+  flow that names any other variable is rejected. Without the flag the engine
+  keeps its legacy behavior and resolves any `env:NAME` the flow names from the
+  process environment, so pass the whitelist when running untrusted flows.
 - **Atomic output writes.** Engine writers create output files with
   `create_new` and retry on `AlreadyExists`; existing files are never truncated
   and symlinks are not followed.
@@ -69,15 +70,15 @@ The engine applies the following controls when processing untrusted input:
 
 ## Known dependency advisories
 
-Three upstream advisories affect crates in the dependency tree. They are
+Four upstream advisories have affected crates in the dependency tree. They are
 tracked here for visibility.
 
 | Advisory | Crate / version | Issue | Impact on dpa | Status |
 |---|---|---|---|---|
 | RUSTSEC-2023-0071 | rsa 0.9.10 | Marvin's attack: RSA timing side channel; no patched release available | **Audited, not reachable**: dpa's public-key ops only *verify* signatures — `pubkey.rs` never performs private-key operations (sign/decrypt); private key material is parsed for format inspection only, so the RSA private-key timing oracle this advisory describes cannot be triggered by dpa | Tracked, not fixed; registered in the cargo-deny ignore list with a decision reference |
-| RUSTSEC-2024-0449 | unsafe-libyaml 0.2.11 via serde_yaml 0.9.34+ (deprecated) | YAML parser issue; upstream archived without a fix | **Closed**: flow/recipe YAML parsing and serialization migrated to `serde-saphyr` 1.3.x (safe Rust with serde integration) through the single entry point `flow::from_yaml` (strict booleans, ordinary merge keys, duplicate keys rejected); `serde_yaml_ng` and `unsafe-libyaml` are removed from the dependency tree, so the advisory no longer applies | Resolved by migration |
-| RUSTSEC-2026-0543 | chrono 0.4.45 | The crate is marked unmaintained; no patched release exists | **Maintenance risk only**: no vulnerability is associated with this advisory. dpa uses chrono for date/time parsing, formatting and arithmetic in the local `datetime` operations | Registered in the cargo-deny ignore list; migration to `time` or `jiff` is tracked as a dedicated compatibility change |
+| RUSTSEC-2024-0449 | unsafe-libyaml 0.2.11 via serde_yaml 0.9.34+ (deprecated) | YAML parser issue; upstream archived without a fix | **Closed**: flow/recipe YAML parsing and serialization migrated to `serde-saphyr` (safe Rust with serde integration) through the single entry point `flow::from_yaml` (strict booleans, ordinary merge keys, duplicate keys rejected); `serde_yaml_ng` and `unsafe-libyaml` are removed from the dependency tree, so the advisory no longer applies | Resolved by migration |
+| RUSTSEC-2026-0543 | chrono 0.4.45 | The crate is marked unmaintained; no patched release exists | **Maintenance risk only**: no vulnerability is associated with this advisory. dpa uses chrono for date/time parsing, formatting and arithmetic in the local `datetime` operations | Registered in the cargo-deny ignore list; the maintenance risk is accepted for 1.x |
+| RUSTSEC-2026-0675 | ecdsa 0.17.0 | P-521 prehash signing reuses the RFC 6979 nonce, which can disclose the signing key; patched in 0.17.1 | **Audited, not reachable**: dpa only *verifies* ECDSA signatures, and only on P-256 / P-384 / secp256k1 — P-521 public keys are rejected by SPKI OID, and the curve orders dpa does accept are byte-aligned, so the defect never applies | Resolved by upgrade to 0.17.1 |
 
 The `rsa` and `chrono` advisories remain open because no patched upstream
-releases exist. The boundary and migration decisions above are re-evaluated on
-each release.
+releases exist. The impact boundaries above are reviewed on each release.

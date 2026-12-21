@@ -92,8 +92,8 @@ default = ["cli"]
 cli = ["dep:clap", "dep:clap_complete", "dep:windows-sys"]
 # `desktop`: contract marker for GUI/embedding consumers. The desktop app links
 # the library with `features = ["desktop"]`, `default-features = false`; this
-# keeps the CLI argument parser out of the embedding graph and gives future
-# GUI-only dependencies a stable feature to attach to.
+# keeps the CLI argument parser out of the embedding graph and provides a
+# stable feature marker for GUI-only dependencies.
 desktop = []
 python = ["dep:pyo3"]
 

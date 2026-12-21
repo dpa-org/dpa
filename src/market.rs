@@ -1,4 +1,4 @@
-//! Flow package support (prototype).
+//! Flow package support.
 //!
 //! A flow may carry a [`FlowMeta`] manifest (id, version, author, tags,
 //! license) and be wrapped with it into a single `.dpaflow` YAML package.
@@ -7,9 +7,9 @@
 //!
 //! The format is versioned and independent of any recipe format. The CLI
 //! surface that exposed these functions (`dpa flow export` / `import` /
-//! `manifest`) is disabled in 1.0: dpa stays local, with no remote registry and
-//! no network. The package format, the manifest, and these APIs remain in place
-//! as the basis for a future sharing mechanism.
+//! `manifest`) is not exposed: dpa stays local, with no remote registry and
+//! no network. The package format, the manifest, and these APIs remain in the
+//! library.
 
 use std::path::{Path, PathBuf};
 
@@ -38,7 +38,7 @@ pub struct SharePackage {
     pub flow: Flow,
 }
 
-/// `dpa flow manifest <flow.yaml>`: print manifest + per-step op availability.
+/// `dpa flow manifest <flow.dpaf>`: print manifest + per-step op availability.
 pub fn cmd_manifest(flow_path: &str) -> anyhow::Result<String> {
     let mut buf = String::new();
     let flow = load_flow(flow_path)?;
@@ -117,7 +117,7 @@ pub fn cmd_manifest(flow_path: &str) -> anyhow::Result<String> {
     Ok(buf)
 }
 
-/// `dpa flow export <flow.yaml> [-o out.dpaflow]`: wrap into a shareable package.
+/// `dpa flow export <flow.dpaf> [-o out.dpaflow]`: wrap into a shareable package.
 pub fn cmd_export(flow_path: &str, out_path: Option<&str>) -> anyhow::Result<String> {
     let mut buf = String::new();
     let flow = load_flow(flow_path)?;
@@ -182,7 +182,7 @@ pub fn cmd_export(flow_path: &str, out_path: Option<&str>) -> anyhow::Result<Str
 /// `dpa flow import <file.dpaflow> [-o dir]`: validate and install a package.
 ///
 /// Every step op must exist in the local registry; the flow is written into the
-/// output directory (or next to the package) as a plain flow YAML, ready to run.
+/// output directory (or next to the package) as a `.dpaf` flow, ready to run.
 pub fn cmd_import(pkg_path: &str, out_dir: Option<&str>) -> anyhow::Result<String> {
     let mut buf = String::new();
     let yaml = std::fs::read_to_string(pkg_path).map_err(|e| {
@@ -250,7 +250,7 @@ pub fn cmd_import(pkg_path: &str, out_dir: Option<&str>) -> anyhow::Result<Strin
         )
     })?;
 
-    let file_name = format!("{}.yaml", safe_name(&id));
+    let file_name = format!("{}.dpaf", safe_name(&id));
     let out = dir.join(file_name);
     // Restore package-level meta into the installed flow so the flow remains
     // self-describing once the package wrapper is gone.
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn export_import_roundtrip() {
         let dir = temp_dir("roundtrip");
-        let flow_path = dir.join("demo.yaml");
+        let flow_path = dir.join("demo.dpaf");
         let mut f = std::fs::File::create(&flow_path).unwrap();
         writeln!(f, "name: demo").unwrap();
         writeln!(f, "description: roundtrip test").unwrap();
@@ -374,7 +374,7 @@ mod tests {
         // Import into a fresh directory and verify the flow file.
         let out_dir = dir.join("installed");
         cmd_import(pkg_path.to_str().unwrap(), Some(out_dir.to_str().unwrap())).unwrap();
-        let installed = out_dir.join("dpa-flow-demo.yaml");
+        let installed = out_dir.join("dpa-flow-demo.dpaf");
         assert!(installed.exists());
         let flow: Flow = from_yaml(&std::fs::read_to_string(&installed).unwrap()).unwrap();
         assert_eq!(flow.steps.len(), 2);

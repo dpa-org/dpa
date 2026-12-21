@@ -1,6 +1,13 @@
 //! Python bindings (pyo3): run flows in memory after `import dpa`.
 //!
 //! Compiled only with the `python` feature. Usage example: examples/python_demo.py.
+//! Exports: `run`, `run_batch`, `run_file`, `run_file_stream`, `open_stream`,
+//! `StreamSession`, `run_op`, `inspect`, `flow_to_dict`, `flow_to_yaml`,
+//! `list_ops`, `op`, `load_plugins`.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -26,7 +33,10 @@ fn py_err(e: anyhow::Error) -> PyErr {
     PyRuntimeError::new_err(format!("{:#}", e))
 }
 
-fn parse_flow(yaml_text: &str) -> PyResult<Flow> {
+/// Parse flow text (block YAML or JSON) into a [`Flow`] without requiring any
+/// steps, so document conversion (`flow_to_dict` / `flow_to_yaml`) accepts the
+/// full flow schema, including the empty flow produced by `Flow.from_dict({})`.
+fn parse_flow_doc(yaml_text: &str) -> PyResult<Flow> {
     if yaml_text.len() > MAX_FLOW_YAML_BYTES {
         return Err(PyValueError::new_err(i18n::tf(
             "err.flow_too_large",
@@ -39,6 +49,11 @@ fn parse_flow(yaml_text: &str) -> PyResult<Flow> {
     let flow: Flow = from_yaml(yaml_text).map_err(|e| {
         PyValueError::new_err(i18n::tf("err.parse_flow_failed", &[e.to_string().as_str()]))
     })?;
+    Ok(flow)
+}
+
+fn parse_flow(yaml_text: &str) -> PyResult<Flow> {
+    let flow = parse_flow_doc(yaml_text)?;
     if flow.steps.is_empty() {
         return Err(PyValueError::new_err(i18n::t("err.empty_steps")));
     }
@@ -61,23 +76,29 @@ fn resolve_fmt(flow: &Flow, output_format: Option<&str>) -> PyResult<OutputForma
 fn run(flow_yaml: &str, data: &[u8], output_format: Option<&str>) -> PyResult<Py<PyBytes>> {
     let flow = parse_flow(flow_yaml)?;
     let fmt = resolve_fmt(&flow, output_format)?;
-    let out = engine::process_bytes_stream(&flow, data, fmt, &engine::EngineConfig::default())
-        .map_err(py_err)?;
+    let out = Python::with_gil(|py| {
+        py.allow_threads(|| {
+            engine::process_bytes_stream(&flow, data, fmt, &engine::EngineConfig::default())
+        })
+    })
+    .map_err(py_err)?;
     Ok(Python::with_gil(|py| PyBytes::new(py, &out).into()))
 }
 
-/// Run flows in memory in batch: `dpa.run_batch(flow_yaml, items, output_format=None) -> list[bytes]`.
-/// Items are processed **sequentially** in input order; parallel execution is
-/// intentionally deferred until the EngineConfig migration lands, so no
-/// ordering or thread-affinity guarantee exists beyond FIFO completion today.
+/// Run flows in memory in batch: `dpa.run_batch(flow, items, output_format=None) -> list[bytes]`.
+/// `flow` is flow text (YAML/JSON, at least one step) or a `{steps: [...]}`
+/// dict, so callers can skip the YAML round-trip. Items are processed
+/// **sequentially** in input order; parallel execution is intentionally
+/// deferred until the EngineConfig migration lands, so no ordering or
+/// thread-affinity guarantee exists beyond FIFO completion today.
 #[pyfunction]
 #[pyo3(signature = (flow_yaml, items, output_format=None))]
 fn run_batch(
-    flow_yaml: &str,
+    flow_yaml: &Bound<'_, PyAny>,
     items: Vec<Vec<u8>>,
     output_format: Option<&str>,
 ) -> PyResult<Vec<Py<PyBytes>>> {
-    let flow = parse_flow(flow_yaml)?;
+    let flow = py_flow(flow_yaml)?;
     let fmt = resolve_fmt(&flow, output_format)?;
     // Release the GIL while the engine runs so other Python threads can make
     // progress; the GIL is only re-acquired to wrap each result in PyBytes.
@@ -175,6 +196,181 @@ fn run_file(
     }
 }
 
+/// Run a flow file-to-file in incremental streaming mode:
+/// `dpa.run_file_stream(flow, input_path, output_path, output_format=None) -> None`.
+///
+/// `flow` accepts flow text (YAML/JSON) or a `{steps: [...]}` dict, like
+/// `run_batch`. The input is read in fixed-size chunks and streamed through the
+/// handler chain into an atomic temporary output that is committed on success,
+/// so the whole file never has to fit in memory (no 1 GiB `run_file` cap).
+/// Flows containing `dpa:fork` still use the engine's bounded whole-buffer
+/// fallback and remain subject to `max_input_bytes`. The GIL is released while
+/// the engine runs.
+#[pyfunction]
+#[pyo3(signature = (flow, input_path, output_path, output_format=None))]
+fn run_file_stream(
+    flow: &Bound<'_, PyAny>,
+    input_path: PathBuf,
+    output_path: PathBuf,
+    output_format: Option<&str>,
+) -> PyResult<()> {
+    let flow = py_flow(flow)?;
+    let fmt = resolve_fmt(&flow, output_format)?;
+    Python::with_gil(|py| {
+        py.allow_threads(|| {
+            engine::process_stream_file(
+                &flow,
+                &input_path,
+                &output_path,
+                fmt,
+                &engine::EngineConfig::default(),
+            )
+        })
+    })
+    .map_err(py_err)
+}
+
+/// Incremental push-based streaming session:
+/// `dpa.open_stream(flow, output_format=None) -> StreamSession`.
+///
+/// `flow` accepts flow text (YAML/JSON) or a `{steps: [...]}` dict. Feed input
+/// with `session.feed(chunk)` (returns output bytes for that chunk, possibly
+/// empty) and call `session.finish()` once (returns trailing output bytes).
+/// Semantics follow the CLI streaming chain (barrier fallbacks, per-step output
+/// caps and step-numbered errors). Flows containing `dpa:fork` are rejected
+/// here because fork needs the whole input. The engine session runs on a
+/// dedicated worker thread, so `feed` and `finish` release the GIL while they
+/// wait for chunk processing.
+#[pyfunction]
+#[pyo3(signature = (flow, output_format=None))]
+fn open_stream(flow: &Bound<'_, PyAny>, output_format: Option<&str>) -> PyResult<PyStreamSession> {
+    let flow = py_flow(flow)?;
+    let fmt = resolve_fmt(&flow, output_format)?;
+    let (req_tx, req_rx) = mpsc::channel::<StreamRequest>();
+    let (reply_tx, reply_rx) = mpsc::channel::<Result<Vec<u8>, String>>();
+    let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
+    std::thread::Builder::new()
+        .name("dpa-stream-session".to_string())
+        .spawn(move || {
+            let mut session =
+                match engine::StreamSession::new(flow, fmt, engine::EngineConfig::default()) {
+                    Ok(s) => {
+                        let _ = init_tx.send(Ok(()));
+                        s
+                    }
+                    Err(e) => {
+                        let _ = init_tx.send(Err(format!("{:#}", e)));
+                        return;
+                    }
+                };
+            while let Ok(req) = req_rx.recv() {
+                match req {
+                    StreamRequest::Feed(data) => {
+                        let res = session.feed(&data).map_err(|e| format!("{:#}", e));
+                        if reply_tx.send(res).is_err() {
+                            break;
+                        }
+                    }
+                    StreamRequest::Finish => {
+                        let res = session.finish().map_err(|e| format!("{:#}", e));
+                        let _ = reply_tx.send(res);
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|e| {
+            PyRuntimeError::new_err(format!("failed to start stream session thread: {e}"))
+        })?;
+    match init_rx.recv() {
+        Ok(Ok(())) => {}
+        Ok(Err(msg)) => return Err(PyRuntimeError::new_err(msg)),
+        Err(_) => {
+            return Err(PyRuntimeError::new_err(
+                "stream session worker terminated during initialization",
+            ));
+        }
+    }
+    Ok(PyStreamSession {
+        req: Some(req_tx),
+        reply: Mutex::new(reply_rx),
+        finished: false,
+    })
+}
+
+enum StreamRequest {
+    Feed(Vec<u8>),
+    Finish,
+}
+
+/// Handle for `dpa.open_stream`; see [`open_stream`].
+#[pyclass(name = "StreamSession", module = "dpa")]
+struct PyStreamSession {
+    req: Option<Sender<StreamRequest>>,
+    reply: Mutex<Receiver<Result<Vec<u8>, String>>>,
+    finished: bool,
+}
+
+impl PyStreamSession {
+    fn wait_reply(&self, py: Python<'_>, tag: &str) -> PyResult<Result<Vec<u8>, String>> {
+        py.allow_threads(|| {
+            let guard = self
+                .reply
+                .lock()
+                .map_err(|_| format!("{tag}: stream session lock poisoned"))?;
+            guard
+                .recv()
+                .map_err(|_| format!("{tag}: stream session worker terminated unexpectedly"))
+        })
+        .map_err(PyRuntimeError::new_err)
+    }
+}
+
+#[pymethods]
+impl PyStreamSession {
+    /// Feed one chunk, returning any output bytes it produced.
+    fn feed(&mut self, py: Python<'_>, chunk: &[u8]) -> PyResult<Py<PyBytes>> {
+        if self.finished {
+            return Err(PyRuntimeError::new_err("StreamSession is already finished"));
+        }
+        let req = self
+            .req
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("StreamSession is already finished"))?;
+        req.send(StreamRequest::Feed(chunk.to_vec()))
+            .map_err(|_| PyRuntimeError::new_err("feed: stream session worker is not running"))?;
+        let res = self
+            .wait_reply(py, "feed")?
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(PyBytes::new(py, &res).into())
+    }
+
+    /// Finish the stream and return trailing output bytes. A session can only
+    /// be finished once; later calls raise `RuntimeError`.
+    fn finish(&mut self, py: Python<'_>) -> PyResult<Py<PyBytes>> {
+        if self.finished {
+            return Err(PyRuntimeError::new_err("StreamSession is already finished"));
+        }
+        self.finished = true;
+        let req = self
+            .req
+            .take()
+            .ok_or_else(|| PyRuntimeError::new_err("StreamSession is already finished"))?;
+        req.send(StreamRequest::Finish)
+            .map_err(|_| PyRuntimeError::new_err("finish: stream session worker is not running"))?;
+        let res = self
+            .wait_reply(py, "finish")?
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(PyBytes::new(py, &res).into())
+    }
+
+    /// Whether `finish()` has been called.
+    #[getter]
+    fn finished(&self) -> bool {
+        self.finished
+    }
+}
+
 /// Convert an optional Python dict into op args (`str -> str`). Non-string
 /// scalar values are stringified the same way the YAML flow parser would
 /// normalize them, so `args={'offset': 1}` behaves like `offset: 1`.
@@ -253,7 +449,22 @@ fn py_to_json(v: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
     Err(PyValueError::new_err("unsupported Python value for flow"))
 }
 
-/// Build a [`Flow`] from a Python `str` (YAML) or `dict` (`{steps: [...]}`).
+/// Parse a flow *document* from a Python `str` (YAML/JSON text) or `dict`
+/// (`{steps: [...]}`), allowing an empty `steps` list.
+fn flow_doc_from_py(flow: &Bound<'_, PyAny>) -> PyResult<Flow> {
+    if let Ok(s) = flow.extract::<String>() {
+        return parse_flow_doc(&s);
+    }
+    let v = py_to_json(flow)?;
+    serde_json::from_value(v).map_err(|e| {
+        PyValueError::new_err(i18n::tf("err.parse_flow_failed", &[e.to_string().as_str()]))
+    })
+}
+
+/// Build a runnable [`Flow`] from a Python `str` (YAML/JSON) or `dict`.
+///
+/// Text flows must have at least one step; dict flows keep the historical
+/// pass-through so `inspect({"steps": []}, data)` stays an identity pipeline.
 fn py_flow(flow: &Bound<'_, PyAny>) -> PyResult<Flow> {
     if let Ok(s) = flow.extract::<String>() {
         return parse_flow(&s);
@@ -262,6 +473,36 @@ fn py_flow(flow: &Bound<'_, PyAny>) -> PyResult<Flow> {
     serde_json::from_value(v).map_err(|e| {
         PyValueError::new_err(i18n::tf("err.parse_flow_failed", &[e.to_string().as_str()]))
     })
+}
+
+/// Parse and normalize a flow document: `dpa.flow_to_dict(flow) -> dict`.
+///
+/// `flow` may be flow text (block YAML or JSON — the same reader the CLI
+/// uses) or an already-shaped `{steps: [...]}` dict. Returns the canonical
+/// document dict: optional `name` / `description` / `output` / `meta`
+/// (`meta.schema_version` is filled in when `meta` is present) and `steps`,
+/// where each step is `{"op": ..., "args": {...}}` with an empty `args`
+/// omitted. Only the document shape is validated — op names are resolved at
+/// execution time, not here — and an empty `steps` list is allowed.
+#[pyfunction]
+fn flow_to_dict(flow: &Bound<'_, PyAny>) -> PyResult<PyObject> {
+    let flow = flow_doc_from_py(flow)?;
+    let v = Python::with_gil(|py| py.allow_threads(|| serde_json::to_value(&flow)))
+        .map_err(|e| py_err(e.into()))?;
+    Python::with_gil(|py| json_to_py(py, &v))
+}
+
+/// Serialize a flow document as block-style YAML:
+/// `dpa.flow_to_yaml(flow) -> str`.
+///
+/// Accepts flow text (YAML/JSON) or a `{steps: [...]}` dict and emits YAML
+/// the engine (`run`, `inspect`, `flow_to_dict`) parses back to the same
+/// document. Ambiguous scalar args are quoted; empty `args` are omitted;
+/// `meta.schema_version` is always emitted when `meta` is present.
+#[pyfunction]
+fn flow_to_yaml(flow: &Bound<'_, PyAny>) -> PyResult<String> {
+    let flow = flow_doc_from_py(flow)?;
+    Python::with_gil(|py| py.allow_threads(|| crate::flow::to_yaml(&flow))).map_err(py_err)
 }
 
 /// Convert a structured view result to its Python counterpart.
@@ -339,7 +580,10 @@ fn run_op(
 ) -> PyResult<Py<PyBytes>> {
     let args = py_args(args)?;
     let data = py_data_bytes(data)?;
-    let out = api::run_op(name, args, &data, &engine::EngineConfig::default()).map_err(py_err)?;
+    let out = Python::with_gil(|py| {
+        py.allow_threads(|| api::run_op(name, args, &data, &engine::EngineConfig::default()))
+    })
+    .map_err(py_err)?;
     Python::with_gil(|py| Ok(PyBytes::new(py, &out).into()))
 }
 
@@ -364,16 +608,21 @@ fn inspect(
         ),
         None => None,
     };
-    let out = api::inspect(&flow, &data, kind, &engine::EngineConfig::default()).map_err(py_err)?;
+    let out = Python::with_gil(|py| {
+        py.allow_threads(|| api::inspect(&flow, &data, kind, &engine::EngineConfig::default()))
+    })
+    .map_err(py_err)?;
     Python::with_gil(|py| structured_to_py(py, out))
 }
 
-/// List built-in ops: `dpa.list_ops(category=None) -> list[dict]`.
+/// List user-visible built-in ops: `dpa.list_ops(category=None) -> list[dict]`.
+///
+/// Uses [`ops::visible_ops`], so the hidden engine control step `dpa:fork` is
+/// not exposed (matching `dpa list`, WASM `list_ops` and `meta().ops_total`).
 #[pyfunction]
 #[pyo3(signature = (category=None))]
 fn list_ops(category: Option<&str>) -> PyResult<Vec<Py<PyDict>>> {
-    let all = ops::all_ops();
-    let mut filtered: Vec<&ops::Op> = all.iter().collect();
+    let mut filtered: Vec<&ops::Op> = ops::visible_ops();
     if let Some(c) = category {
         filtered.retain(|o| o.category == c);
     }
@@ -447,16 +696,50 @@ fn op(name: &str) -> PyResult<Option<Py<PyDict>>> {
     }
 }
 
+/// Load plugin shared libraries from a directory:
+/// `dpa.load_plugins(path) -> int`.
+///
+/// Explicit directory only, mirroring the CLI's `--plugins <dir>` policy:
+/// nothing is discovered implicitly. Returns the number of ops appended to
+/// the process-wide registry (0 for an existing directory with no plugins).
+/// A missing path or a non-directory raises `RuntimeError`. Loading the same
+/// library twice is a no-op, and op names that collide with a built-in or an
+/// earlier plugin op are skipped with a warning on stderr. The registry is
+/// append-only and process-wide, so plugin ops stay visible to every later
+/// `run` / `inspect` / `list_ops` / `op` call. The GIL is released while
+/// libraries load and their hash manifest is verified/written.
+#[pyfunction]
+fn load_plugins(path: &str) -> PyResult<usize> {
+    let dir = std::path::PathBuf::from(path);
+    if !dir.exists() {
+        return Err(PyRuntimeError::new_err(format!(
+            "load_plugins: directory not found: {path}"
+        )));
+    }
+    if !dir.is_dir() {
+        return Err(PyRuntimeError::new_err(format!(
+            "load_plugins: not a directory: {path}"
+        )));
+    }
+    Python::with_gil(|py| py.allow_threads(|| crate::plugin::load_plugins(&dir))).map_err(py_err)
+}
+
 /// pyo3 module entry: `import dpa`.
 #[pymodule]
 fn dpa(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(run_batch, m)?)?;
     m.add_function(wrap_pyfunction!(run_file, m)?)?;
+    m.add_function(wrap_pyfunction!(run_file_stream, m)?)?;
+    m.add_function(wrap_pyfunction!(open_stream, m)?)?;
+    m.add_class::<PyStreamSession>()?;
     m.add_function(wrap_pyfunction!(run_op, m)?)?;
     m.add_function(wrap_pyfunction!(inspect, m)?)?;
+    m.add_function(wrap_pyfunction!(flow_to_dict, m)?)?;
+    m.add_function(wrap_pyfunction!(flow_to_yaml, m)?)?;
     m.add_function(wrap_pyfunction!(list_ops, m)?)?;
     m.add_function(wrap_pyfunction!(op, m)?)?;
+    m.add_function(wrap_pyfunction!(load_plugins, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

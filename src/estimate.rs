@@ -74,7 +74,7 @@ pub fn estimate_for_op(
             Some(n) => StaticEstimate::Fixed(n),
             None => StaticEstimate::Unknown,
         },
-        ("generate", "uuid" | "uuid4") => StaticEstimate::Fixed(36),
+        ("generate", "uuid") => StaticEstimate::Fixed(36),
         ("generate", "random") => {
             let n = args
                 .get("bytes")

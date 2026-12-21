@@ -868,27 +868,6 @@ fn tea_family_padding_and_roundtrip() {
 }
 
 #[test]
-fn tea_family_encrypt_decrypt_aliases() {
-    // #7: tea/xtea/xxtea gain encrypt/decrypt aliases aligned with the
-    // other block ciphers; the aliases share the existing encode/decode
-    // implementations and must round-trip.
-    let a = args(&[("key", "0x000102030405060708090a0b0c0d0e0f")]);
-    let plain = b"tea alias round trip";
-    assert_eq!(
-        tea_decode(&tea_encode(plain, &a).unwrap(), &a).unwrap(),
-        plain
-    );
-    assert_eq!(
-        xtea_decode(&xtea_encode(plain, &a).unwrap(), &a).unwrap(),
-        plain
-    );
-    assert_eq!(
-        xxtea_decode(&xxtea_encode(plain, &a).unwrap(), &a).unwrap(),
-        plain
-    );
-}
-
-#[test]
 fn xxtea_known_short_vector() {
     // 8-byte input, two words: deterministic, decode must invert.
     let a = args(&[("key", "0x000102030405060708090a0b0c0d0e0f")]);

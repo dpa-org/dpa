@@ -8,8 +8,10 @@
 [简体中文](README.zh-CN.md) | English
 
 dpa runs multi-step data transformation and analysis workflows from the command
-line. A workflow is a YAML file: an ordered list of operations and their
-arguments, so it can be reviewed, versioned, and rerun instead of being retyped.
+line. A workflow is stored as a DPA Flow file (`.dpaf`), a UTF-8 YAML document
+containing an ordered list of operations and their arguments. Flows can be
+reviewed, versioned, and rerun instead of being retyped. The `.yaml` and `.yml`
+extensions remain accepted for compatibility.
 
 It is built for work that repeats: decoding samples, hashing artifacts, parsing
 headers and certificates, extracting indicators, and running those steps over
@@ -23,9 +25,7 @@ one file or a whole directory.
   universal binary.
 - **From source**: `cargo build --release` with Rust 1.89 or newer; the binary
   is `target/release/dpa`.
-- **crates.io**: this project owns the `dpa` crate name (currently a 0.0.0
-  placeholder); `cargo install dpa` will install the command once 1.0.0 is
-  published.
+- **crates.io**: `cargo install dpa` installs the command.
 
 ## Quick start
 
@@ -38,7 +38,7 @@ $ dpa op base64:decode input.txt
 hello
 ```
 
-The same kind of work as a flow you can keep — `flow.yaml`:
+The same kind of work as a flow you can keep — `decode.dpaf`:
 
 ```yaml
 steps:
@@ -49,7 +49,7 @@ steps:
 
 ```console
 $ printf '48656C6C6F' > input.hex
-$ dpa run flow.yaml input.hex
+$ dpa run decode.dpaf input.hex
 185f8db32271fe25f561a6fc938b2e264306ec304eda518007d1764826381969
 ```
 
@@ -59,7 +59,7 @@ is in [docs/op-semantics.md](docs/op-semantics.md).
 
 ## Features
 
-- **Flows as code**: `dpa run flow.yaml input` executes the steps of a flow in
+- **Flows as code**: `dpa run decode.dpaf input` executes the steps of a flow in
   order. The same flow runs on a file, on stdin, or across a directory.
 - **Single operation**: `dpa op <name>` runs one operation directly, without a
   flow file. Its arguments come from the operation itself, so
@@ -69,7 +69,7 @@ is in [docs/op-semantics.md](docs/op-semantics.md).
 - **Batch mode**: a directory expands to the files it contains (`-r` to
   recurse), files are processed in parallel (`-j N`), and one failing file does
   not abort the run.
-- **233 built-in operations** in 7 categories — run `dpa list` for the full set:
+- **224 built-in operations** in 7 categories — run `dpa list` for the full set:
 
   | Category | What is in it |
   | --- | --- |
@@ -139,19 +139,19 @@ dpa op xor --help
 dpa ops xor
 
 # Run a flow from a file
-dpa run flow.yaml input.bin
+dpa run decode.dpaf input.bin
 
 # Run only the first N steps, then stop (inspect intermediate output)
-dpa run flow.yaml input.bin --to-step 2
+dpa run decode.dpaf input.bin --to-step 2
 
 # Per-step observability: byte counts, first 16 bytes (hex preview), timing on stderr
-dpa run -v flow.yaml input.bin
+dpa run -v decode.dpaf input.bin
 
 # Batch: directory input, recursive, 4 parallel jobs, output to a directory
-dpa run flow.yaml input_dir -o out_dir -r -j 4
+dpa run decode.dpaf input_dir -o out_dir -r -j 4
 
 # Multiple inputs (output must be a directory)
-dpa run flow.yaml a.bin b.bin c.bin -o out_dir
+dpa run decode.dpaf a.bin b.bin c.bin -o out_dir
 
 # Batch stdout carries no separator by default (binary chains stay byte-exact);
 # add --batch-separator to delimit text outputs explicitly. The separator is
@@ -163,13 +163,13 @@ dpa run flow.yaml a.bin b.bin c.bin -o out_dir
 # not alphabetical sorting). For readable attribution in text scenes, add
 # --batch-label to print a "==> <input>" line before each output (also off by
 # default, so binary chains are unaffected)
-dpa run flow.yaml a.bin b.bin --batch-separator $'\n---\n' --batch-label
+dpa run decode.dpaf a.bin b.bin --batch-separator $'\n---\n' --batch-label
 
 # Read from stdin ('-' or no input argument)
-echo "48656C6C6F" | dpa run flow.yaml
+echo "48656C6C6F" | dpa run decode.dpaf
 
 # Write to a file, rendered as hex
-dpa run flow.yaml input.bin -o out.txt --output-format hex
+dpa run decode.dpaf input.bin -o out.txt --output-format hex
 
 # List operations
 dpa list
@@ -182,7 +182,7 @@ dpa --lang zh-CN list
 DPA_LANG=zh dpa list
 
 # Print a per-step input-to-output estimate before running (advisory, stderr)
-dpa run flow.yaml input.bin --explain
+dpa run decode.dpaf input.bin --explain
 
 # Generate a shell completion script
 dpa --generate-completion powershell > dpa-completion.ps1
@@ -286,7 +286,7 @@ double-encodes:
 | Where | What it does | Example |
 |------|------|----|
 | Data-layer op `dpa:hex:encode` / `dpa:hex:decode` | A flow step that turns bytes into hex text (or back) | `steps: [- op: dpa:hex:encode]` |
-| End-of-pipeline render `output: hex` / `--output-format hex` | Affects only how the flow's **final output bytes** are displayed; does not apply per step | `dpa run flow.yaml in -o out --output-format hex` |
+| End-of-pipeline render `output: hex` / `--output-format hex` | Affects only how the flow's **final output bytes** are displayed; does not apply per step | `dpa run decode.dpaf in -o out --output-format hex` |
 
 Applying `--output-format hex` on top of a `dpa:hex:encode` step re-encodes
 text that is already hex (hex of hex). To inspect the intermediate result of a
@@ -319,8 +319,23 @@ steps:
 print(out)  # b"68656c6c6f"
 ```
 
-The module exports `run`, `run_batch`, `run_file`, `list_ops`, `op`,
-`run_op`, and `inspect`.
+The module exports `run`, `run_batch`, `run_file`, `run_file_stream`,
+`open_stream`, `StreamSession`, `list_ops`, `op`, `run_op`, `inspect`,
+`flow_to_dict`, `flow_to_yaml`, and `load_plugins`.
+`run_batch(flow, items, output_format=None)` and the streaming entry points
+accept flow text or a `{"steps": [...]}` dict directly (no YAML round-trip
+needed).
+`run`, `run_batch`, `run_file_stream`, `open_stream` sessions, `run_op`,
+`inspect`, `flow_to_dict` and `flow_to_yaml` release the GIL while the engine
+works, so other Python threads keep running during long operations.
+
+`run_file_stream(flow, input_path, output_path, output_format=None)` runs a
+file-to-file pipeline incrementally (no whole-file read, atomic output commit).
+For push-based streaming, `open_stream(flow, output_format=None)` returns a
+`StreamSession`: call `session.feed(chunk)` for each chunk (returns produced
+`bytes`) and `session.finish()` once for the tail (`session.finished` reports
+state). Sessions reject flows containing `dpa:fork`, which needs the whole
+input.
 
 ### Single-operation execution: `run_op`
 
@@ -363,15 +378,55 @@ order: explicit `output_kind` argument -> the final op's declared `output_kind`
 the text with the shared hex parser (see
 [OPERATION_CONTRACT.md](OPERATION_CONTRACT.md)).
 
+### Flow documents: `flow_to_dict` / `flow_to_yaml`
+
+```python
+doc = dpa.flow_to_dict("""
+name: demo
+steps:
+  - op: dpa:base64:decode
+  - op: dpa:hex:encode
+""")
+# {'name': 'demo', 'steps': [{'op': 'dpa:base64:decode'},
+#                            {'op': 'dpa:hex:encode'}]}
+text = dpa.flow_to_yaml({"name": "demo", "steps": [{"op": "dpa:hex:encode"}]})
+```
+
+`flow_to_dict(flow)` parses flow text (block YAML or JSON) or a `{steps: [...]}`
+dict and returns the canonical document dict; `flow_to_yaml(flow)` emits
+block-style YAML that re-parses to the same document. Both use the engine's own
+YAML reader/writer, accept the full document schema (`name`, `description`,
+`output`, `meta`, `steps`), fill in `meta.schema_version` when `meta` is
+present, omit empty `args`, and allow an empty `steps` list. Op names are not
+resolved until execution.
+
+### Plugins: `load_plugins`
+
+```python
+n = dpa.load_plugins(r"C:\path\to\plugins")  # returns the number of ops added
+out = dpa.run("steps:\n  - op: plugin:demo:rot\n", b"HELLO")
+```
+
+`load_plugins(path)` loads every `.dll` / `.so` / `.dylib` in an explicit
+directory (no implicit discovery, same policy as the CLI's `--plugins <dir>`),
+appends the plugin ops to the process-wide registry and returns the number of
+ops added. A missing path or a non-directory raises `RuntimeError`; loading the
+same library twice is a no-op; colliding names are skipped with a warning on
+stderr. Trust-on-first-use hashes are stored in `.dpa-plugin-hashes.json`
+inside that directory (see [docs/PLUGIN.md](docs/PLUGIN.md)).
+
 ## Documentation
 
-- [PLAN.md](PLAN.md) - scope, architecture, and roadmap
+- [DESIGN.md](DESIGN.md) - scope, architecture, and versioning boundaries
 - [OPERATION_CONTRACT.md](OPERATION_CONTRACT.md) - operation naming, arguments, and type rules
 - [docs/op-semantics.md](docs/op-semantics.md) - normative operator semantics, alignments, and intentional divergences
+- [docs/ops-reference.md](docs/ops-reference.md) - generated reference for every built-in operation (`dpa list` / `dpa ops` output)
 - [docs/WASM.md](docs/WASM.md) - WebAssembly binding API, build steps, and limits
 - [docs/PLUGIN.md](docs/PLUGIN.md) - plugin ABI
 - [docs/RECIPE_CONVERT.md](docs/RECIPE_CONVERT.md) - CyberChef recipe conversion boundaries
-- [docs/FUZZ_ROADMAP.md](docs/FUZZ_ROADMAP.md) - fuzzing plan for the parsers
+- [docs/FUZZING.md](docs/FUZZING.md) - parser and codec property-test coverage
+- [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) - pre-tag gate checklist
+- [docs/benchmarks.md](docs/benchmarks.md) - indicative throughput baseline for representative ops
 - [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md)
 
 Every document above except the changelog also has a Simplified Chinese
@@ -411,9 +466,9 @@ counterpart (`*.zh-CN.md`).
   rejected instead of being silently truncated (an overflow could collapse the
   iteration count to zero); derived length is capped at 1 GiB; `hkdf` honors
   the RFC 5869 255-block limit. Exceeding any bound fails with a clear error.
-- The `.dpaflow` package format and its manifest API exist in the library as
-  groundwork for sharing flows. The corresponding CLI surface is disabled in
-  1.0, and nothing is fetched over the network.
+- The `.dpaflow` package format and its manifest API are available in the
+  library. The corresponding CLI surface is disabled in 1.0, and nothing is
+  fetched over the network.
 - `dpa run -e <YAML>` runs a flow supplied inline. It is there for scripts and
   CI that generate YAML, rather than for typing flows by hand.
 - Unix pipes are a first-class input source and output sink: stdout/stderr stay
@@ -438,7 +493,7 @@ counterpart (`*.zh-CN.md`).
   `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`
   (BOM-less UTF-8) before piping, use `cmd /c` with `chcp 65001` redirection,
   or avoid the pipeline entirely: pass a file positionally
-  (`dpa run flow.yaml in.bin`).
+  (`dpa run decode.dpaf in.bin`).
 - cmd.exe uses the legacy ANSI/OEM code page (GBK on Chinese Windows) by
   default; run `chcp 65001` first so dpa's UTF-8 output is not mis-rendered.
   When dpa detects a console codepage other than 65001 (and stdout is a real
@@ -455,7 +510,7 @@ counterpart (`*.zh-CN.md`).
   and writes a zip plus a `SHA256` checksum.
 - Release smoke gate (Windows): `powershell -ExecutionPolicy Bypass -File scripts\release_smoke.ps1`
   asserts `--version`, `--help`, one op conversion, one flow run, and error exit
-  codes against a built binary. It is a pure development-side gate: it never
+  codes against a built binary. It is a local verification gate: it never
   tags, packages, or publishes.
 - Releases are cut by pushing a tag `v*` (for example `git tag v1.0.0 &&
   git push origin v1.0.0`), which triggers
@@ -499,17 +554,15 @@ dpa 1.0.0 (commit <short-sha>, YYYY-MM-DD)
   `scripts\release.ps1` also touches `build.rs` before packaging, and CI checks
   that the embedded commit matches the tagged commit.
 
-## Roadmap
+## Versioning
 
 `1.0.0` is the first stable release. The flow format, operation identifiers, and
-CLI surface are treated as stable from that release on; see
-[OPERATION_CONTRACT.md](OPERATION_CONTRACT.md).
+CLI surface are stable from that release on; see
+[OPERATION_CONTRACT.md](OPERATION_CONTRACT.md) and
+[docs/API_CONTRACT.md](docs/API_CONTRACT.md).
 
 - **1.x**: additive changes — new operations, new optional arguments, new output
   forms, and performance work. Changing the meaning of a flow file or an
-  operation name would require `2.0`.
-- **Later**: more first-party plugins, a crates.io release, and the deferred
-  flow-sharing surface.
+  operation name requires `2.0`.
 
-The direction and open questions are recorded in [PLAN.md](PLAN.md); released
-changes are in [CHANGELOG.md](CHANGELOG.md).
+Released changes are recorded in [CHANGELOG.md](CHANGELOG.md).

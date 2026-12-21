@@ -374,7 +374,7 @@ pub fn run_flow(
     explain: bool,
     cfg: &EngineConfig,
 ) -> anyhow::Result<()> {
-    // `-` reads the flow YAML from stdin (`dpa run - < flow.yaml` / pipe).
+    // `-` reads the flow YAML from stdin (`dpa run - < decode.dpaf` / pipe).
     let yaml_text = if flow_path == "-" {
         let mut s = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut s).map_err(|e| {
@@ -1367,7 +1367,7 @@ fn build_handlers(
         // Resolve `env:`-sourced arguments in the streaming path too.
         let args = expand_env_args(&step.args, cfg.allow_env())?;
         match &op.stream {
-            Some(factory) => handlers.push(factory(&args).map_err(|e| {
+            Some(factory) => match factory(&args).map_err(|e| {
                 anyhow::anyhow!(
                     "{}",
                     i18n::tf(
@@ -1379,7 +1379,15 @@ fn build_handlers(
                         ]
                     )
                 )
-            })?),
+            })? {
+                Some(handler) => handlers.push(handler),
+                None => handlers.push(Box::new(BarrierStream {
+                    op,
+                    args: args.clone(),
+                    buf: Vec::new(),
+                    max_input: cfg.max_input_bytes(),
+                })),
+            },
             None => handlers.push(Box::new(BarrierStream {
                 op,
                 args: args.clone(),
@@ -1444,6 +1452,145 @@ pub fn process_bytes_stream(
     acc.extend_from_slice(&tail);
     report_stream_stats(flow, &stats, cfg);
     Ok(render(acc, fmt))
+}
+
+/// Stateful incremental streaming session for host languages (Python `open_stream`).
+///
+/// Mirrors the CLI streaming path's handler chain: every step is a native
+/// streaming handler or a [`BarrierStream`] fallback, per-step output caps and
+/// abort/timeout checkpoints apply, and errors carry the 1-based step number.
+/// Flows containing the engine-level `dpa:fork` step are rejected at init
+/// because fork requires the whole input buffer.
+pub struct StreamSession {
+    flow: Flow,
+    fmt: OutputFormat,
+    cfg: EngineConfig,
+    handlers: Vec<Box<dyn ops::StreamingOp>>,
+    stats: Vec<StepStat>,
+    started: std::time::Instant,
+    finished: bool,
+}
+
+impl StreamSession {
+    /// Validate the flow and build the streaming handler chain.
+    pub fn new(flow: Flow, fmt: OutputFormat, cfg: EngineConfig) -> anyhow::Result<Self> {
+        if flow_has_fork(&flow) {
+            anyhow::bail!(
+                "streaming sessions do not support flows containing {} (use run/run_batch for fork flows)",
+                FORK_OP
+            );
+        }
+        let handlers = build_handlers(&flow, &cfg)?;
+        let stats = (0..handlers.len()).map(|_| StepStat::new()).collect();
+        Ok(Self {
+            flow,
+            fmt,
+            cfg,
+            handlers,
+            stats,
+            started: std::time::Instant::now(),
+            finished: false,
+        })
+    }
+
+    /// Feed one input chunk; returns the output bytes produced by this chunk
+    /// (possibly empty). Output format is applied per chunk (hex encoding is
+    /// byte-wise, so concatenated chunks equal the whole-buffer hex output).
+    pub fn feed(&mut self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
+        if self.finished {
+            anyhow::bail!("stream session already finished");
+        }
+        check_abort(&self.cfg, self.started)?;
+        let mut cur: &[u8] = input;
+        let mut produced;
+        for (hi, h) in self.handlers.iter_mut().enumerate() {
+            let in_n = cur.len();
+            produced = h.write(cur).map_err(|e| {
+                anyhow::anyhow!(
+                    "{}",
+                    i18n::tf(
+                        "err.step_failed",
+                        &[
+                            (hi + 1).to_string().as_str(),
+                            self.flow.steps[hi].op.as_str(),
+                            e.to_string().as_str(),
+                        ]
+                    )
+                )
+            })?;
+            self.stats[hi].in_total += in_n;
+            self.stats[hi].out_total += produced.len();
+            check_step_output_cap(hi, &self.flow, &self.stats, &self.cfg)?;
+            if self.stats[hi].out_head.is_empty() && !produced.is_empty() {
+                self.stats[hi].out_head = produced[..produced.len().min(16)].to_vec();
+            }
+            cur = &produced;
+        }
+        Ok(render(cur.to_vec(), self.fmt))
+    }
+
+    /// Finish the chain and return the remaining output bytes. Calling finish
+    /// twice returns an error instead of silently succeeding.
+    pub fn finish(&mut self) -> anyhow::Result<Vec<u8>> {
+        if self.finished {
+            anyhow::bail!("stream session already finished");
+        }
+        self.finished = true;
+        let tail = finish_tail(
+            &mut self.handlers,
+            0,
+            &mut self.stats,
+            &self.flow,
+            &self.cfg,
+        )?;
+        report_stream_stats(&self.flow, &self.stats, &self.cfg);
+        Ok(render(tail, self.fmt))
+    }
+
+    /// True once [`finish`](Self::finish) has been called (successfully or not).
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+}
+
+/// File-to-file incremental execution for Python `run_file_stream`: reads
+/// `input_path` in [`IO_BUF`] chunks, pushes the flow's streaming chain, and
+/// writes to an atomic temporary output that is committed on success. Never
+/// loads the whole input into memory (except the explicit `dpa:fork` fallback
+/// inside [`process_stream_to`], which still enforces `max_input_bytes`).
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
+pub(crate) fn process_stream_file(
+    flow: &Flow,
+    input_path: &Path,
+    output_path: &Path,
+    fmt: OutputFormat,
+    cfg: &EngineConfig,
+) -> anyhow::Result<()> {
+    let input = InputSpec::File {
+        path: input_path.to_path_buf(),
+        out_rel: input_path
+            .file_name()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("input")),
+    };
+    let output_str = output_path.to_string_lossy();
+    let mut out = open_file_writer(&output_str)?;
+    let res = process_stream_to(flow, &input, fmt, out.writer_mut(), false, cfg);
+    match res {
+        Ok(()) => out.commit().map_err(|e| {
+            anyhow::anyhow!(
+                "{}",
+                i18n::tf("err.flush_out_failed", &[i18n::os_error(&e).as_str()])
+            )
+        }),
+        Err(e) => {
+            let tmp = out.tmp.clone();
+            drop(out);
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
 }
 
 /// Stream from an input to an output through the handler chain (CLI single/batch and
@@ -3095,6 +3242,161 @@ mod tests {
             "stream error must name the failing step, got: {}",
             msg
         );
+    }
+
+    #[test]
+    fn stream_session_matches_stream_for_chunked_chain() {
+        let d = tmpdir("session_match");
+        let flow_path = d.join("f.yaml");
+        write_flow(
+            &flow_path,
+            "steps:\n  - op: dpa:xor\n    args:\n      key: \"0x2A\"\n  - op: dpa:base32:encode\n  - op: dpa:hex:encode\n",
+        );
+        let yaml = std::fs::read_to_string(&flow_path).unwrap();
+        let data: Vec<u8> = (0..(40_000usize + 17)).map(|i| (i % 251) as u8).collect();
+        for fmt in [OutputFormat::Raw, OutputFormat::Hex] {
+            let flow: Flow = from_yaml(&yaml).unwrap();
+            let expected =
+                process_bytes_stream(&flow, &data, fmt, &EngineConfig::default()).unwrap();
+            let flow: Flow = from_yaml(&yaml).unwrap();
+            let mut session = StreamSession::new(flow, fmt, EngineConfig::default()).unwrap();
+            let mut got = Vec::new();
+            let mut pos = 0usize;
+            for step in [0usize, 1, 7, 1024, 0, 4093, 12_000] {
+                let end = (pos + step).min(data.len());
+                got.extend(session.feed(&data[pos..end]).unwrap());
+                pos = end;
+            }
+            while pos < data.len() {
+                let end = (pos + 1777).min(data.len());
+                got.extend(session.feed(&data[pos..end]).unwrap());
+                pos = end;
+            }
+            got.extend(session.finish().unwrap());
+            assert_eq!(got, expected, "session output differs for {:?}", fmt);
+            assert!(session.is_finished());
+        }
+    }
+
+    #[test]
+    fn stream_session_reports_step_errors_and_caps() {
+        let d = tmpdir("session_err");
+        let flow_path = d.join("f.yaml");
+        write_flow(&flow_path, "steps:\n  - op: dpa:base64:decode\n");
+        let flow: Flow = from_yaml(&std::fs::read_to_string(&flow_path).unwrap()).unwrap();
+        let mut session =
+            StreamSession::new(flow, OutputFormat::Raw, EngineConfig::default()).unwrap();
+        let err = session.feed(b"!!!").unwrap_err();
+        let msg = format!("{}", err);
+        assert!(
+            msg.contains("Step 1") && msg.contains("dpa:base64:decode"),
+            "session error must name failing step, got: {}",
+            msg
+        );
+
+        let flow_path2 = d.join("g.yaml");
+        write_flow(
+            &flow_path2,
+            "steps:\n  - op: dpa:xor\n    args:\n      key: \"0x2A\"\n",
+        );
+        let flow2: Flow = from_yaml(&std::fs::read_to_string(&flow_path2).unwrap()).unwrap();
+        let cfg = EngineConfig::default().with_max_step_output_bytes(16);
+        let mut capped = StreamSession::new(flow2, OutputFormat::Raw, cfg).unwrap();
+        let err = capped.feed(&[0u8; 64]).unwrap_err();
+        assert!(
+            format!("{}", err).contains("--max-step-output-bytes"),
+            "session must enforce per-step output cap"
+        );
+    }
+
+    #[test]
+    fn stream_session_rejects_fork_and_double_finish() {
+        let d = tmpdir("session_misc");
+        let fork_path = d.join("fork.yaml");
+        write_flow(&fork_path, "steps:\n  - op: dpa:fork\n");
+        let fork_flow: Flow = from_yaml(&std::fs::read_to_string(&fork_path).unwrap()).unwrap();
+        let err = StreamSession::new(fork_flow, OutputFormat::Raw, EngineConfig::default())
+            .err()
+            .expect("fork flow must be rejected at session init");
+        assert!(
+            format!("{}", err).contains("dpa:fork"),
+            "fork rejection must name dpa:fork, got: {}",
+            err
+        );
+
+        let flow_path = d.join("ok.yaml");
+        write_flow(
+            &flow_path,
+            "steps:\n  - op: dpa:xor\n    args:\n      key: \"0x01\"\n",
+        );
+        let flow: Flow = from_yaml(&std::fs::read_to_string(&flow_path).unwrap()).unwrap();
+        let mut session =
+            StreamSession::new(flow, OutputFormat::Raw, EngineConfig::default()).unwrap();
+        session.feed(b"abc").unwrap();
+        session.finish().unwrap();
+        assert!(session.feed(b"x").is_err(), "feed after finish must error");
+        assert!(
+            session.finish().is_err(),
+            "second finish must error instead of succeeding silently"
+        );
+    }
+
+    #[test]
+    fn process_stream_file_matches_memory_and_cleans_up_on_error() {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let d = tmpdir("process_stream_file");
+            let flow_path = d.join("f.yaml");
+            write_flow(
+                &flow_path,
+                "steps:\n  - op: dpa:xor\n    args:\n      key: \"0x2A\"\n  - op: dpa:base32:encode\n",
+            );
+            let flow: Flow = from_yaml(&std::fs::read_to_string(&flow_path).unwrap()).unwrap();
+            let input = d.join("in.bin");
+            let data: Vec<u8> = (0..(70_000usize + 3)).map(|i| (i % 239) as u8).collect();
+            std::fs::write(&input, &data).unwrap();
+            let output = d.join("out.bin");
+            process_stream_file(
+                &flow,
+                &input,
+                &output,
+                OutputFormat::Raw,
+                &EngineConfig::default(),
+            )
+            .unwrap();
+            let expected =
+                process_bytes_stream(&flow, &data, OutputFormat::Raw, &EngineConfig::default())
+                    .unwrap();
+            assert_eq!(std::fs::read(&output).unwrap(), expected);
+
+            // Failing flow must leave a pre-existing destination untouched and
+            // remove its temporary sibling.
+            let bad_path = d.join("bad.yaml");
+            write_flow(&bad_path, "steps:\n  - op: dpa:base64:decode\n");
+            let bad: Flow = from_yaml(&std::fs::read_to_string(&bad_path).unwrap()).unwrap();
+            let bad_input = d.join("bad.bin");
+            std::fs::write(&bad_input, b"!!!").unwrap();
+            let untouched = d.join("existing.bin");
+            std::fs::write(&untouched, b"old").unwrap();
+            let res = process_stream_file(
+                &bad,
+                &bad_input,
+                &untouched,
+                OutputFormat::Raw,
+                &EngineConfig::default(),
+            );
+            assert!(res.is_err());
+            assert_eq!(std::fs::read(&untouched).unwrap(), b"old");
+            let leftovers: Vec<_> = std::fs::read_dir(&d)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+                .collect();
+            assert!(
+                leftovers.is_empty(),
+                "failed streaming write must remove its tmp file"
+            );
+        }
     }
 
     #[test]

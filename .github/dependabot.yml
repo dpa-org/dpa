@@ -8,3 +8,10 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
+    ignore:
+      # pyo3 0.x minor releases are breaking API changes and require a
+      # coordinated update of the Python binding; evaluate them manually.
+      - dependency-name: "pyo3"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"

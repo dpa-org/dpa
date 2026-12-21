@@ -1,8 +1,8 @@
-# dpa — 项目计划
+# dpa — 设计与范围
 
-[English](PLAN.md) | 简体中文
+[English](DESIGN.md) | 简体中文
 
-本文档记录 dpa 是什么、有意不做什么、以及打算往哪走。实现层面的规矩见 [OPERATION_CONTRACT.md](OPERATION_CONTRACT.zh-CN.md)，
+本文档描述 dpa 是什么、有意不做什么，以及设计边界。实现层面的规矩见 [OPERATION_CONTRACT.md](OPERATION_CONTRACT.zh-CN.md)，
 插件接口见 [docs/PLUGIN.md](docs/PLUGIN.zh-CN.md)，已发布的变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 1. dpa 是什么
@@ -72,21 +72,18 @@ dpa 无意取代其中任何一个。它针对的场景是：一次变换是一*
 
 把这种工作写成流程文件也是它的主要成本：只有一步时，直接敲命令通常更短。
 
-## 6. 现状与局限
+## 6. 范围边界
 
-- 操作集与流程格式都还很新。`1.0.0` 声明它们是稳定的，这是为了兼容性，并不代表成熟度。
-- 操作覆盖并不均匀。常用步骤做得较深，另有部分领域只有少量正确但较浅的操作。
-- 查找靠手工。没有逐一记录全部操作的站点；接口就是 `dpa list`、
-  `dpa list -s <关键字>` 与 `dpa ops <名字>`。
-- 性能没有公开基准。流式设计限制了内存占用，但吞吐数字尚未发布。
+- 操作覆盖并不均匀。常用步骤做得较深，另有部分领域只有少量操作。
+- 查找操作时，可使用 `dpa list`、`dpa list -s <关键字>` 与 `dpa ops <名字>`；
+  自动生成的操作目录见 [docs/ops-reference.zh-CN.md](docs/ops-reference.zh-CN.md)。
+- 代表性操作的吞吐参考数据见 [docs/benchmarks.zh-CN.md](docs/benchmarks.zh-CN.md)。
 
-长期目标是让这个工具在这类工作上普遍可用。目前还没有做到。
+## 7. 版本约定
 
-## 7. 路线图
-
-- **1.x**：只做加法——新增操作、新增可选参数、新增输出形态与性能优化。改变流程文件
+- **1.x** 只做加法：新增操作、新增可选参数、新增输出形态与性能优化。改变流程文件
   或操作名的含义需要 `2.0`。
-- **后续**：更多一方插件、发布到 crates.io，以及在确有理由之后再解封延后的流程分享面。
+- 兼容面与下游依赖约定见 [docs/API_CONTRACT.zh-CN.md](docs/API_CONTRACT.zh-CN.md)。
 
 ## 8. 许可与贡献
 

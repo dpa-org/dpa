@@ -26,6 +26,45 @@ pub(crate) fn json_to_yaml(
     Ok(s.into_bytes())
 }
 
+fn fold_xml_node(
+    stack: &mut [(String, serde_json::Map<String, serde_json::Value>)],
+    root: &mut Option<serde_json::Value>,
+    name: String,
+    m: serde_json::Map<String, serde_json::Value>,
+) {
+    use serde_json::Value;
+    // Fold a text-only leaf into a plain string.
+    let node = if m.len() == 1 {
+        if let Some(Value::String(s)) = m.get("#text") {
+            Value::String(s.clone())
+        } else {
+            Value::Object(m)
+        }
+    } else {
+        Value::Object(m)
+    };
+    if let Some((_, parent)) = stack.last_mut() {
+        match parent.get_mut(&name) {
+            Some(Value::Array(arr)) => arr.push(node),
+            Some(Value::Object(o)) => {
+                let old = Value::Object(std::mem::take(o));
+                parent.insert(name.clone(), Value::Array(vec![old, node]));
+            }
+            Some(old) => {
+                let old = std::mem::replace(old, Value::Null);
+                parent.insert(name.clone(), Value::Array(vec![old, node]));
+            }
+            _ => {
+                parent.insert(name.clone(), node);
+            }
+        }
+    } else {
+        let mut m = serde_json::Map::new();
+        m.insert(name, node);
+        *root = Some(Value::Object(m));
+    }
+}
+
 pub(crate) fn xml_to_json(
     input: &[u8],
     _args: &HashMap<String, String>,
@@ -59,36 +98,20 @@ pub(crate) fn xml_to_json(
                 let (name, m) = stack
                     .pop()
                     .ok_or_else(|| anyhow::anyhow!("unbalanced XML"))?;
-                // Fold a text-only leaf into a plain string.
-                let node = if m.len() == 1 {
-                    if let Some(Value::String(s)) = m.get("#text") {
-                        Value::String(s.clone())
-                    } else {
-                        Value::Object(m)
-                    }
-                } else {
-                    Value::Object(m)
-                };
-                if let Some((_, parent)) = stack.last_mut() {
-                    match parent.get_mut(&name) {
-                        Some(Value::Array(arr)) => arr.push(node),
-                        Some(Value::Object(o)) => {
-                            let old = Value::Object(std::mem::take(o));
-                            parent.insert(name.clone(), Value::Array(vec![old, node]));
-                        }
-                        Some(old) => {
-                            let old = std::mem::replace(old, Value::Null);
-                            parent.insert(name.clone(), Value::Array(vec![old, node]));
-                        }
-                        _ => {
-                            parent.insert(name.clone(), node);
-                        }
-                    }
-                } else {
-                    let mut m = Map::new();
-                    m.insert(name, node);
-                    root = Some(Value::Object(m));
+                fold_xml_node(&mut stack, &mut root, name, m);
+            }
+            Ok(Event::Empty(e)) => {
+                // Self-closing elements carry the same attributes as a start
+                // tag but no content; they fold into an empty object node.
+                let name = e.name().as_ref().to_string();
+                let mut m = Map::new();
+                for a in e.attributes() {
+                    let a = a.map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let key = format!("@{}", a.key.as_ref());
+                    let val = a.value.into_owned();
+                    m.insert(key, Value::String(val));
                 }
+                fold_xml_node(&mut stack, &mut root, name, m);
             }
             Ok(Event::Text(e)) => {
                 let txt = quick_xml::escape::unescape(e.as_ref())

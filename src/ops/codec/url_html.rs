@@ -674,26 +674,11 @@ fn parse_numeric_html_entity(ent: &str) -> Option<Vec<u8>> {
 struct HtmlEncodeStream {
     encode_all: bool,
     format: HtmlEncodeFormat,
+    buf: Vec<u8>,
 }
 
-pub(crate) fn make_html_encode(
-    args: &HashMap<String, String>,
-) -> anyhow::Result<Box<dyn StreamingOp>> {
-    let encode_all = match args
-        .get("encode_all")
-        .map(|v| v.to_ascii_lowercase())
-        .as_deref()
-    {
-        None | Some("false") | Some("0") | Some("no") => false,
-        Some("true") | Some("1") | Some("yes") => true,
-        Some(other) => anyhow::bail!("{}", i18n::tf("err.html_encode_all_invalid", &[other])),
-    };
-    let format = parse_html_encode_format(args)?;
-    Ok(Box::new(HtmlEncodeStream { encode_all, format }))
-}
-
-impl StreamingOp for HtmlEncodeStream {
-    fn write(&mut self, chunk: &[u8]) -> anyhow::Result<Vec<u8>> {
+impl HtmlEncodeStream {
+    fn encode_args(&self) -> HashMap<String, String> {
         let mut args = HashMap::new();
         if self.encode_all {
             args.insert("encode_all".to_string(), "true".to_string());
@@ -710,10 +695,43 @@ impl StreamingOp for HtmlEncodeStream {
                 args.insert("format".to_string(), "hex".to_string());
             }
         }
-        html_encode(chunk, &args)
+        args
+    }
+}
+
+pub(crate) fn make_html_encode(
+    args: &HashMap<String, String>,
+) -> anyhow::Result<Box<dyn StreamingOp>> {
+    let encode_all = match args
+        .get("encode_all")
+        .map(|v| v.to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("false") | Some("0") | Some("no") => false,
+        Some("true") | Some("1") | Some("yes") => true,
+        Some(other) => anyhow::bail!("{}", i18n::tf("err.html_encode_all_invalid", &[other])),
+    };
+    let format = parse_html_encode_format(args)?;
+    Ok(Box::new(HtmlEncodeStream {
+        encode_all,
+        format,
+        buf: Vec::new(),
+    }))
+}
+
+impl StreamingOp for HtmlEncodeStream {
+    fn write(&mut self, chunk: &[u8]) -> anyhow::Result<Vec<u8>> {
+        if self.encode_all {
+            // encode_all may emit named/numeric entities per UTF-8 character,
+            // which can span chunk boundaries: buffer until finish.
+            self.buf.extend_from_slice(chunk);
+            return Ok(Vec::new());
+        }
+        html_encode(chunk, &self.encode_args())
     }
     fn finish(&mut self) -> anyhow::Result<Vec<u8>> {
-        Ok(Vec::new())
+        let input = std::mem::take(&mut self.buf);
+        html_encode(&input, &self.encode_args())
     }
 }
 

@@ -36,10 +36,10 @@ wasm-bindgen --target web --out-dir pkg \
 | `run_batch` | `run_batch(flowYaml, items, outputFormat?) -> Uint8Array[]` | one output per input, in order |
 | `run_op` | `run_op(name, args?, data) -> Uint8Array` | single op by name; `args` is a plain object |
 | `inspect` | `inspect(flowYaml, data, outputKind?) -> Uint8Array \| string \| object` | structured view of the final result |
-| `list_ops` | `list_ops(category?) -> string` | JSON array with full schema metadata |
+| `list_ops` | `list_ops(category?) -> string` | JSON array with full schema metadata (user-visible ops; excludes hidden `dpa:fork`) |
 | `op` | `op(name) -> string \| null` | JSON object with full schema metadata, or null |
 | `version` | `version() -> string` | package version |
-| `meta` | `meta() -> string` | `{version, schema_version, ops_total, categories}` |
+| `meta` | `meta() -> string` | `{version, schema_version, ops_total, categories}` (`ops_total` counts user-visible ops) |
 | `set_max_input_bytes` | `set_max_input_bytes(n) -> void` | `0` disables the cap |
 | `set_max_step_output_bytes` | `set_max_step_output_bytes(n) -> void` | `0` disables the cap |
 | `set_verbose` | `set_verbose(on) -> void` | per-step byte accounting |
@@ -143,7 +143,7 @@ console.log(new TextDecoder().decode(out)); // 68656c6c6f
 // single op + structured view + capability probe
 const h = run_op("dpa:hex:encode", {}, new Uint8Array([0x01, 0x02]));
 console.log(h); // Uint8Array [49, 50, 48, 50] ("0102")
-console.log(meta()); // {"version":"...","schema_version":1,"ops_total":233,"categories":[...]}
+console.log(meta()); // {"version":"...","schema_version":1,"ops_total":224,"categories":[...]}
 ```
 
 ## Limits

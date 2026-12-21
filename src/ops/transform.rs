@@ -603,19 +603,7 @@ pub fn ops() -> Vec<Op> {
             ],
             sets_difference
         ),
-        // CC-common operations not yet covered (transform family)
-        op!(
-            "dpa:case:convert",
-            "transform",
-            "op.case.convert.desc",
-            &[ArgSpec {
-                name: "style",
-                required: false,
-                description: "op.case.convert.arg.style",
-                format: crate::ops::ArgFormat::Utf8,
-            },],
-            case_convert
-        ),
+        // CyberChef-compatible text transforms (transform family)
         op!("dpa:atbash", "transform", "op.atbash.desc", &[], atbash),
         op!(
             "dpa:remove:null",
@@ -623,28 +611,6 @@ pub fn ops() -> Vec<Op> {
             "op.remove.null.desc",
             &[],
             remove_null
-        ),
-        op!(
-            "dpa:add:line-numbers",
-            "transform",
-            "transform",
-            "line-numbers",
-            "op.add.line_numbers.desc",
-            &[
-                ArgSpec {
-                    name: "offset",
-                    required: false,
-                    description: "op.add.line_numbers.arg.offset",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-                ArgSpec {
-                    name: "separator",
-                    required: false,
-                    description: "op.add.line_numbers.arg.separator",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-            ],
-            add_line_numbers
         ),
         op!(
             "dpa:substitute",
@@ -837,71 +803,8 @@ fn trim(input: &[u8], _args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>
 }
 
 // ---------------------------------------------------------------------------
-// CC-common transforms (case conversion, atbash, null removal,
-// line numbering, byte substitution).
+// CyberChef-compatible transforms (atbash, null removal, byte substitution).
 // ---------------------------------------------------------------------------
-
-fn case_convert(input: &[u8], args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
-    let style = args.get("style").map(|s| s.as_str()).unwrap_or("camel");
-    let text = String::from_utf8_lossy(input);
-    let mut words: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for ch in text.chars() {
-        if ch.is_alphanumeric() {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            words.push(std::mem::take(&mut cur));
-        }
-    }
-    if !cur.is_empty() {
-        words.push(cur);
-    }
-    if words.is_empty() {
-        return Ok(Vec::new());
-    }
-    let lower_all: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
-    let mut out = String::new();
-    match style {
-        "camel" => {
-            out.push_str(&lower_all[0]);
-            for w in &lower_all[1..] {
-                let mut c = w.chars();
-                if let Some(first) = c.next() {
-                    out.push_str(&first.to_uppercase().collect::<String>());
-                    out.push_str(&c.collect::<String>());
-                }
-            }
-        }
-        "snake" => out.push_str(&lower_all.join("_")),
-        "kebab" => out.push_str(&lower_all.join("-")),
-        "pascal" => {
-            for w in &lower_all {
-                let mut c = w.chars();
-                if let Some(first) = c.next() {
-                    out.push_str(&first.to_uppercase().collect::<String>());
-                    out.push_str(&c.collect::<String>());
-                }
-            }
-        }
-        "title" => {
-            for (i, w) in lower_all.iter().enumerate() {
-                if i > 0 {
-                    out.push(' ');
-                }
-                let mut c = w.chars();
-                if let Some(first) = c.next() {
-                    out.push_str(&first.to_uppercase().collect::<String>());
-                    out.push_str(&c.collect::<String>());
-                }
-            }
-        }
-        "constant" => out.push_str(&lower_all.join("_").to_uppercase()),
-        other => {
-            anyhow::bail!("invalid case style: {other} (camel|snake|kebab|pascal|title|constant)")
-        }
-    }
-    Ok(out.into_bytes())
-}
 
 fn atbash(input: &[u8], _args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
     Ok(input
@@ -916,34 +819,6 @@ fn atbash(input: &[u8], _args: &HashMap<String, String>) -> anyhow::Result<Vec<u
 
 fn remove_null(input: &[u8], _args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
     Ok(input.iter().copied().filter(|&b| b != 0).collect())
-}
-
-fn add_line_numbers(input: &[u8], args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
-    let offset: i64 = match args.get("offset") {
-        Some(s) => s
-            .trim()
-            .parse()
-            .map_err(|e| anyhow::anyhow!("invalid offset: {e}"))?,
-        None => 0,
-    };
-    let separator = args
-        .get("separator")
-        .cloned()
-        .unwrap_or_else(|| " ".to_string());
-    let text = String::from_utf8_lossy(input);
-    let lines: Vec<&str> = text.split('\n').collect();
-    let width = lines.len().to_string().len();
-    let mut out = String::new();
-    for (i, line) in lines.iter().enumerate() {
-        let n = i as i64 + 1 + offset;
-        if n > 0 {
-            out.push_str(&format!("{n:>width$}{separator}{line}\n", width = width));
-        } else {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    Ok(out.into_bytes())
 }
 
 fn parse_substitute_spec(s: &str) -> anyhow::Result<Vec<u8>> {
@@ -988,7 +863,16 @@ fn parse_substitute_spec(s: &str) -> anyhow::Result<Vec<u8>> {
             lo => {
                 if lo.is_ascii_alphanumeric() && i + 2 < bytes.len() && bytes[i + 1] == b'-' {
                     let hi = bytes[i + 2];
-                    if hi.is_ascii_alphanumeric() && hi >= lo {
+                    if hi.is_ascii_alphanumeric() {
+                        if hi < lo {
+                            anyhow::bail!(
+                                "{}",
+                                i18n::tf(
+                                    "err.substitute_range_order",
+                                    &[&(lo as char).to_string(), &(hi as char).to_string()]
+                                )
+                            );
+                        }
                         for b in lo..=hi {
                             out.push(b);
                         }
@@ -1695,14 +1579,18 @@ fn rot13_bruteforce(input: &[u8], args: &HashMap<String, String>) -> anyhow::Res
         return Ok(Vec::new());
     }
     // Optional sample window (CyberChef sample length / sample offset).
-    let sample_len = args
-        .get("sample_length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(input.len());
-    let sample_off = args
-        .get("sample_offset")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
+    let sample_len = match args.get("sample_length") {
+        Some(v) => v
+            .parse::<usize>()
+            .map_err(|_| anyhow::anyhow!("{}", i18n::tf("err.int_invalid", &[v.as_str()])))?,
+        None => input.len(),
+    };
+    let sample_off = match args.get("sample_offset") {
+        Some(v) => v
+            .parse::<usize>()
+            .map_err(|_| anyhow::anyhow!("{}", i18n::tf("err.int_invalid", &[v.as_str()])))?,
+        None => 0,
+    };
     let start = sample_off.min(input.len());
     let end = input.len().min(start.saturating_add(sample_len));
     let sample = &input[start..end];
@@ -3010,43 +2898,6 @@ mod tests_cc_transforms {
     }
 
     #[test]
-    fn case_convert_styles() {
-        // camel default
-        assert_eq!(run(case_convert, "hello world", &[]), "helloWorld");
-        assert_eq!(
-            run(case_convert, "Hello World foo-bar", &[]),
-            "helloWorldFooBar"
-        );
-        assert_eq!(
-            run(case_convert, "hello world", &[("style", "snake")]),
-            "hello_world"
-        );
-        assert_eq!(
-            run(case_convert, "hello world", &[("style", "kebab")]),
-            "hello-world"
-        );
-        assert_eq!(
-            run(case_convert, "hello world", &[("style", "pascal")]),
-            "HelloWorld"
-        );
-        assert_eq!(
-            run(case_convert, "hello world", &[("style", "title")]),
-            "Hello World"
-        );
-        assert_eq!(
-            run(case_convert, "hello world", &[("style", "constant")]),
-            "HELLO_WORLD"
-        );
-        // digits stay attached to words; separators dropped
-        assert_eq!(
-            run(case_convert, "version 2 beta", &[("style", "camel")]),
-            "version2Beta"
-        );
-        // empty input -> empty output
-        assert_eq!(run(case_convert, "", &[]), "");
-    }
-
-    #[test]
     fn atbash_ascii_known() {
         // classic: Hello -> Svool
         assert_eq!(run(atbash, "Hello", &[]), "Svool");
@@ -3059,29 +2910,6 @@ mod tests_cc_transforms {
         assert_eq!(run(remove_null, "a\u{0}b\u{0}\u{0}c", &[]), "abc");
         assert_eq!(run(remove_null, "\u{0}\u{0}", &[]), "");
         assert_eq!(run(remove_null, "no nulls", &[]), "no nulls");
-    }
-
-    #[test]
-    fn add_line_numbers_format() {
-        assert_eq!(
-            run(add_line_numbers, "a\nbb\nccc", &[]),
-            "1 a\n2 bb\n3 ccc\n"
-        );
-        // width grows with line count
-        assert_eq!(
-            run(add_line_numbers, "1\n2\n3\n4\n5\n6\n7\n8\n9\n10", &[]),
-            " 1 1\n 2 2\n 3 3\n 4 4\n 5 5\n 6 6\n 7 7\n 8 8\n 9 9\n10 10\n"
-        );
-        // custom separator
-        assert_eq!(
-            run(add_line_numbers, "a\nb", &[("separator", ": ")]),
-            "1: a\n2: b\n"
-        );
-        // offset shifts numbering
-        assert_eq!(
-            run(add_line_numbers, "a\nb", &[("offset", "9")]),
-            "10 a\n11 b\n"
-        );
     }
 
     #[test]

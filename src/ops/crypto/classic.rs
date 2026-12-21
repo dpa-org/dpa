@@ -176,46 +176,6 @@ pub fn ops() -> Vec<Op> {
             make_blowfish_dec
         ),
         op!(
-            "dpa:tea:encode",
-            "crypto",
-            "op.tea.encode.desc",
-            &[
-                ArgSpec {
-                    name: "key",
-                    required: true,
-                    description: "op.tea.encode.arg.key",
-                    format: crate::ops::ArgFormat::HexOrUtf8,
-                },
-                ArgSpec {
-                    name: "padding",
-                    required: false,
-                    description: "op.tea.arg.padding",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-            ],
-            tea_encode
-        ),
-        op!(
-            "dpa:tea:decode",
-            "crypto",
-            "op.tea.decode.desc",
-            &[
-                ArgSpec {
-                    name: "key",
-                    required: true,
-                    description: "op.tea.decode.arg.key",
-                    format: crate::ops::ArgFormat::HexOrUtf8,
-                },
-                ArgSpec {
-                    name: "padding",
-                    required: false,
-                    description: "op.tea.arg.padding",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-            ],
-            tea_decode
-        ),
-        op!(
             "dpa:tea:encrypt",
             "crypto",
             "op.tea.encrypt.desc",
@@ -256,46 +216,6 @@ pub fn ops() -> Vec<Op> {
             tea_decode
         ),
         op!(
-            "dpa:xtea:encode",
-            "crypto",
-            "op.xtea.encode.desc",
-            &[
-                ArgSpec {
-                    name: "key",
-                    required: true,
-                    description: "op.xtea.encode.arg.key",
-                    format: crate::ops::ArgFormat::HexOrUtf8,
-                },
-                ArgSpec {
-                    name: "padding",
-                    required: false,
-                    description: "op.tea.arg.padding",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-            ],
-            xtea_encode
-        ),
-        op!(
-            "dpa:xtea:decode",
-            "crypto",
-            "op.xtea.decode.desc",
-            &[
-                ArgSpec {
-                    name: "key",
-                    required: true,
-                    description: "op.xtea.decode.arg.key",
-                    format: crate::ops::ArgFormat::HexOrUtf8,
-                },
-                ArgSpec {
-                    name: "padding",
-                    required: false,
-                    description: "op.tea.arg.padding",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-            ],
-            xtea_decode
-        ),
-        op!(
             "dpa:xtea:encrypt",
             "crypto",
             "op.xtea.encrypt.desc",
@@ -334,46 +254,6 @@ pub fn ops() -> Vec<Op> {
                 },
             ],
             xtea_decode
-        ),
-        op!(
-            "dpa:xxtea:encode",
-            "crypto",
-            "op.xxtea.encode.desc",
-            &[
-                ArgSpec {
-                    name: "key",
-                    required: true,
-                    description: "op.xxtea.encode.arg.key",
-                    format: crate::ops::ArgFormat::HexOrUtf8,
-                },
-                ArgSpec {
-                    name: "padding",
-                    required: false,
-                    description: "op.tea.arg.padding",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-            ],
-            xxtea_encode
-        ),
-        op!(
-            "dpa:xxtea:decode",
-            "crypto",
-            "op.xxtea.decode.desc",
-            &[
-                ArgSpec {
-                    name: "key",
-                    required: true,
-                    description: "op.xxtea.decode.arg.key",
-                    format: crate::ops::ArgFormat::HexOrUtf8,
-                },
-                ArgSpec {
-                    name: "padding",
-                    required: false,
-                    description: "op.tea.arg.padding",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-            ],
-            xxtea_decode
         ),
         op!(
             "dpa:xxtea:encrypt",
@@ -787,7 +667,8 @@ pub(crate) fn pad_tea_block(input: &[u8], mode: &str) -> anyhow::Result<Vec<u8>>
             v.extend(std::iter::repeat_n(pad as u8, pad));
             Ok(v)
         }
-        _ => Ok(pad_to_8(input)),
+        "zero" => Ok(pad_to_8(input)),
+        other => anyhow::bail!("{}", i18n::tf("err.tea_unknown_padding", &[other])),
     }
 }
 
@@ -815,7 +696,8 @@ pub(crate) fn unpad_tea_block(mut v: Vec<u8>, mode: &str) -> anyhow::Result<Vec<
             v.truncate(v.len() - pad);
             Ok(v)
         }
-        _ => Ok(unpad_zero(v)),
+        "zero" => Ok(unpad_zero(v)),
+        other => anyhow::bail!("{}", i18n::tf("err.tea_unknown_padding", &[other])),
     }
 }
 

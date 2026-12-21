@@ -4,6 +4,7 @@
 # Local-only notes and drafts (not published)
 /PLAN.internal.md
 /notes/
+/.schedule.key
 
 # Debug logs and scratch output
 *.log

@@ -73,6 +73,18 @@ fn op_runs_one_operation_on_a_file() {
 }
 
 #[test]
+fn run_accepts_the_canonical_dpa_flow_extension() {
+    let dir = TempDir::new("flow_dpa");
+    let flow = dir.file(
+        "decode.dpaf",
+        b"steps:\n  - op: dpa:base64:decode\n  - op: dpa:hex:encode\n",
+    );
+    let out = run_with_stdin(&["run", flow.to_str().unwrap()], b"aGVsbG8=");
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "68656c6c6f\n");
+}
+
+#[test]
 fn op_name_may_omit_the_dpa_prefix() {
     let dir = TempDir::new("op_prefix");
     let input = dir.file("in.txt", b"Hello");

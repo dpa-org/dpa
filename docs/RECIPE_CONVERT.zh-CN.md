@@ -29,7 +29,7 @@
    但产物拿给 dpa 执行时会因未知 op 失败。
 2. **流程控制类操作原样透传**：CyberChef 的流程控制（`Fork`、`Merge`、`Jump`、
    `Register`、`Subsection` 等）在转换层只是普通操作名，不做语义展开。
-   dpa flow 目前只实现 `fork` 这一种控制步骤；其余需手工改写后才能执行。
+   dpa flow 只实现 `fork` 这一种控制步骤；其余需手工改写后才能执行。
 3. **参数语义不翻译**：CyberChef 参数是位置数组（字符串 / 数字 / 布尔 / null），
    dpa 参数是键值 map。convert 不负责把“CyberChef 参数数组”映射为“dpa 参数名”，
    这一步必须手工完成。chef 文本里的对象参数（`{'option':'Hex',...}`）会被

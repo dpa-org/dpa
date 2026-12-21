@@ -23,6 +23,26 @@ dpa 不会自行查找插件：
 `plugins/demo` 是示例插件。用 `cargo build -p dpa-plugin-demo` 构建，再用
 `dpa --plugins <dir> list` 加载生成的动态库。
 
+## 注册表生命周期（追加式）
+
+插件操作以追加（append-only）方式进入进程级注册表：
+
+- **加载即追加**：`load_plugins` 成功加载一个库后，立刻把它的操作追加到可见
+  注册表。即使此前已经访问过内置操作注册表（`all_ops()` / `find_op()`），
+  之后加载的插件操作仍会出现在 `all_ops()`、`find_op()`、`dpa list` / `dpa ops`
+  以及库宿主（桌面端、Python 绑定等）的查询里。
+- **只增不减**：不支持卸载或热重载；已注册的操作不会被替换或移除。动态库与
+  其操作在进程生命周期内保持有效。
+- **不遮蔽**：与内置操作或更早加载的插件操作重名的操作会被跳过并在 stderr
+  给出警告，不会覆盖已有操作。
+- **幂等**：同一个库（按规范化路径判断）在同一进程中重复加载会被跳过，
+  `load_plugins` 对其返回 0；从另一路径加载同名操作同样被重名规则跳过。
+- **加载时校验元数据**：操作名为空、以内置 `dpa:` 前缀开头，或参数列表存在
+  空参数名、重复参数名、与 `dpa op` 公共选项保留名冲突（`ops::OP_RESERVED_ARG_NAMES`，
+  含 `input`、`output`、`output_format`、`output-format`、`max-input-bytes`、
+  `max-step-output-bytes`、`explain`、`help`）时，该操作会被跳过并在 stderr 给出
+  警告，不再注册；避免畸形插件元数据让 CLI 解析器在后续运行时 panic。
+
 ## 编写插件
 
 1. 创建一个 `cdylib` crate，依赖 dpa（`default-features = false` 即可）：
@@ -52,7 +72,7 @@ dpa 不会自行查找插件：
        version: 2,                    // 必须等于 DPA_PLUGIN_ABI_VERSION
        ops: [
            {
-               name: "demo:identity",  // 前缀任意
+               name: "plugin:demo:identity",  // 自选前缀，建议 plugin:<crate>:<name>；见下文
                category: "transform",
                description: "复制输入到输出",
                args: [],
@@ -63,7 +83,20 @@ dpa 不会自行查找插件：
    ```
 
    `stream` 字段填流式工厂函数；一次性处理整个输入的操作直接省略该字段
-   （不接受 `stream: None`）。`plugins/demo` 展示了两种路径。
+   （不接受 `stream: None`）。可选的 `output_kind` 字段（`bytes` / `utf8` /
+   `json` / `yaml` / `hex`，默认 `bytes`）与 `stream` 一样按条目独立，因此同一
+   插件可混用流式与整块操作。字段顺序固定为
+   `name, category, description, args, run[, stream][, output_kind]`。
+   `plugins/demo` 展示了两种路径（`plugin:demo:rot` 为流式，`plugin:demo:hex`
+为整块操作并声明 `output_kind: "hex"`）。未声明 `stream` 的条目调用
+`dpa_plugin_op_stream_init` 时返回空指针且**不设置错误**，宿主据此为该步回退到
+屏障缓冲，因此整块插件操作也能在引擎流式路径下执行。
+
+   **操作命名**：插件操作名自选前缀，建议 `plugin:<crate 短名>:<操作名>`
+   （如 `plugin:demo:rot`），但除 `dpa:` 外任意前缀都合法（例如 `cc:*` / `ctf:*`
+   合集）。`dpa:` 前缀保留给内置操作，使用它的插件操作会在加载时被跳过。插件操作
+   与内置操作（或另一个插件操作）重名时，后者会被跳过并在 stderr 给出警告，
+   不会覆盖已有操作。
 
 3. 构建该 crate，然后用 `dpa --plugins <dir>` 加载生成的动态库。
 
@@ -74,6 +107,9 @@ dpa 不会自行查找插件：
 - `dpa_plugin_version()`——ABI 版本握手；
 - `dpa_plugin_op_count()` 与
   `dpa_plugin_op_name/_category/_description/_args_json(i)`——静态操作元数据；
+- `dpa_plugin_op_output_kind(i)`——**可选**（兼容 ABI v2）声明输出类型
+  （`bytes` / `utf8` / `json` / `yaml` / `hex`）。当前 `dpa_plugin!` 宏会自动导出；
+  若符号缺失、返回空指针或未知值，宿主按 `bytes` 处理；
 - `dpa_plugin_op_run(name, in, in_len, args_json, out, out_len)`——整块处理；
 - `dpa_plugin_op_stream_init/_write/_finish/_free`——流式处理；
 - `dpa_plugin_last_error()` 与 `dpa_plugin_buf_free(ptr, len)`——错误通道与缓冲区
@@ -84,9 +120,10 @@ dpa 不会自行查找插件：
 ## 命名
 
 操作名形如 `prefix:family:kind`。内置操作使用 `dpa:` 前缀；插件可以使用其他任意
-前缀。以 `dpa:` 开头的名字保留给随 dpa 一同发布的插件。
+前缀。以 `dpa:` 开头的名字保留给内置操作，插件加载时会被拒绝。
 
-列表展示会去掉第一段，因此名为 `my:foo` 的插件操作显示为 `foo`。
+列表展示只会去掉内置 `dpa:` 前缀，因此名为 `my:foo` 的插件操作原样显示为
+`my:foo`。
 
 ## 适用范围
 

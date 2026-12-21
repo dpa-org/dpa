@@ -57,6 +57,13 @@ jobs:
       - name: i18n key parity
         run: python3 scripts/check_i18n_keys.py
 
+      # The op reference under docs/ is generated from the registry; fail if a
+      # registry change landed without regenerating it.
+      - name: ops reference up to date
+        run: |
+          python3 scripts/gen_ops_reference.py --exe target/debug/dpa --lang en --out docs/ops-reference.md --check
+          python3 scripts/gen_ops_reference.py --exe target/debug/dpa --lang zh-CN --out docs/ops-reference.zh-CN.md --check
+
       # Use the repository's cargo-deny policy so explicitly reviewed and
       # unreachable advisories stay registered in deny.toml rather than being
       # duplicated in a separate audit configuration.

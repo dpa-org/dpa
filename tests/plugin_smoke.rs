@@ -59,7 +59,7 @@ fn load_demo_plugin() -> bool {
     let dest = dir.join(source.file_name().expect("plugin file name"));
     std::fs::copy(&source, &dest).expect("copy the plugin into the scratch dir");
     let n = plugin::load_plugins(&dir).expect("load the demo plugin");
-    assert_eq!(n, 1, "expected exactly one plugin op to be loaded");
+    assert_eq!(n, 2, "expected exactly two plugin ops to be loaded");
     // The scratch directory is left in place: the library stays mapped while the
     // process runs, and deleting it under a live mapping fails on Windows.
     true
@@ -73,7 +73,7 @@ fn rot_flow() -> flow::Flow {
         description: None,
         output: None,
         steps: vec![flow::Step {
-            op: "dpa:plugin:rot".to_string(),
+            op: "plugin:demo:rot".to_string(),
             args,
         }],
         meta: None,
@@ -86,7 +86,7 @@ fn plugin_registration_and_execution() {
         return;
     }
 
-    let rot = ops::find_op("dpa:plugin:rot").expect("rot op should be registered");
+    let rot = ops::find_op("plugin:demo:rot").expect("rot op should be registered");
     assert!(
         rot.stream.is_some(),
         "rot should expose a streaming handler"
@@ -120,4 +120,27 @@ fn plugin_registration_and_execution() {
         big.iter().map(|b| b.wrapping_add(13)).collect::<Vec<u8>>(),
         "big stream output must equal per-byte wrap-add"
     );
+
+    // Non-streaming plugin op: the streaming engine path must fall back to a
+    // BarrierStream instead of failing stream-init when the entry omits
+    // `stream`; also checks the optional output_kind metadata.
+    let hex_op = ops::find_op("plugin:demo:hex").expect("hex op should be registered");
+    assert_eq!(hex_op.output_kind, ops::OutputKind::Hex);
+    let hex_flow = flow::Flow {
+        name: Some("hex-test".to_string()),
+        description: None,
+        output: None,
+        steps: vec![flow::Step {
+            op: "plugin:demo:hex".to_string(),
+            args: HashMap::new(),
+        }],
+        meta: None,
+    };
+    let hex_mem = engine::process_bytes(&hex_flow, b"\x00Hi", flow::OutputFormat::Raw, &cfg)
+        .expect("non-streaming plugin op memory path ok");
+    assert_eq!(hex_mem, b"004869");
+    let hex_stream =
+        engine::process_bytes_stream(&hex_flow, b"\x00Hi", flow::OutputFormat::Raw, &cfg)
+            .expect("non-streaming plugin op must fall back to the barrier stream");
+    assert_eq!(hex_stream, b"004869");
 }

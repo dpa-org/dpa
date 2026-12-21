@@ -107,7 +107,12 @@ macro_rules! stream_op {
             example: None,
             args: $args,
             run: Box::new($run),
-            stream: Some(Box::new($make)),
+            stream: Some(Box::new(
+                |args: &::std::collections::HashMap<String, String>| {
+                    let h: ::std::boxed::Box<dyn $crate::ops::StreamingOp> = ($make)(args)?;
+                    ::std::result::Result::Ok(::std::option::Option::Some(h))
+                },
+            )),
         }
     };
     ($name:expr, $category:expr, $family:expr, $kind:expr, $desc:expr, $args:expr, $run:expr, $make:expr, $out_kind:expr) => {
@@ -124,7 +129,12 @@ macro_rules! stream_op {
             example: None,
             args: $args,
             run: Box::new($run),
-            stream: Some(Box::new($make)),
+            stream: Some(Box::new(
+                |args: &::std::collections::HashMap<String, String>| {
+                    let h: ::std::boxed::Box<dyn $crate::ops::StreamingOp> = ($make)(args)?;
+                    ::std::result::Result::Ok(::std::option::Option::Some(h))
+                },
+            )),
         }
     };
     ($name:expr, $category:expr, $desc:expr, $args:expr, $run:expr, $make:expr) => {
@@ -143,7 +153,12 @@ macro_rules! stream_op {
             example: None,
             args: $args,
             run: Box::new($run),
-            stream: Some(Box::new($make)),
+            stream: Some(Box::new(
+                |args: &::std::collections::HashMap<String, String>| {
+                    let h: ::std::boxed::Box<dyn $crate::ops::StreamingOp> = ($make)(args)?;
+                    ::std::result::Result::Ok(::std::option::Option::Some(h))
+                },
+            )),
         }
     };
     ($name:expr, $category:expr, $desc:expr, $args:expr, $run:expr, $make:expr, $out_kind:expr) => {
@@ -162,7 +177,12 @@ macro_rules! stream_op {
             example: None,
             args: $args,
             run: Box::new($run),
-            stream: Some(Box::new($make)),
+            stream: Some(Box::new(
+                |args: &::std::collections::HashMap<String, String>| {
+                    let h: ::std::boxed::Box<dyn $crate::ops::StreamingOp> = ($make)(args)?;
+                    ::std::result::Result::Ok(::std::option::Option::Some(h))
+                },
+            )),
         }
     };
 }
@@ -184,6 +204,9 @@ pub mod regex;
 pub mod transform;
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::RwLock;
 
 use crate::i18n;
 
@@ -342,10 +365,68 @@ impl ArgSpec {
     }
 }
 
-/// Streaming handler factory: builds an incremental handler from op args (unified streaming interface).
-/// Boxed (not a bare fn) so plugin ops can capture their loaded FFI pointers.
-pub type StreamFactory =
-    Box<dyn Fn(&HashMap<String, String>) -> anyhow::Result<Box<dyn StreamingOp>> + Send + Sync>;
+/// Argument names reserved by the `dpa op` CLI command (its common options,
+/// both clap ids and long flag spellings, plus clap's built-in help flag).
+///
+/// This is the library-side source of truth used by plugin metadata validation
+/// and by the CLI's pre-parse check. `main.rs` has a unit test that derives the
+/// clap ids/long names from the actual command definition and asserts this list
+/// stays in sync.
+pub const OP_RESERVED_ARG_NAMES: &[&str] = &[
+    "input",
+    "output",
+    "output_format",
+    "output-format",
+    "hex",
+    "recursive",
+    "jobs",
+    "max-input-bytes",
+    "max-step-output-bytes",
+    "explain",
+    "help",
+];
+
+/// Why an op's declared argument list is invalid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpArgError {
+    /// An argument has an empty name.
+    EmptyArgName,
+    /// The same argument name is declared more than once.
+    DuplicateArg(String),
+    /// The argument name collides with a `dpa op` common option.
+    ReservedArg(String),
+}
+
+/// Validate op argument metadata before it reaches the CLI parser or registry.
+///
+/// Built-in ops and plugin ops share this check: empty names, duplicate names
+/// and reserved `dpa op` option names are rejected. Plugin loading skips an op
+/// whose metadata fails this check (with a warning) instead of registering a
+/// definition that would make the CLI panic later.
+pub fn validate_op_args(args: &[ArgSpec]) -> Result<(), OpArgError> {
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for a in args {
+        if a.name.is_empty() {
+            return Err(OpArgError::EmptyArgName);
+        }
+        if OP_RESERVED_ARG_NAMES.contains(&a.name) {
+            return Err(OpArgError::ReservedArg(a.name.to_string()));
+        }
+        if !seen.insert(a.name) {
+            return Err(OpArgError::DuplicateArg(a.name.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// Streaming handler factory: builds an optional incremental handler from op args
+/// (unified streaming interface). `Ok(None)` means the op has no native streaming
+/// handler and the engine should fall back to a [`crate::engine::BarrierStream`].
+/// Boxed (not a bare fn) so plugin ops can capture their loaded FFI pointers and
+/// decide at init time that an entry has no streaming factory.
+pub type StreamFactory = Box<
+    dyn Fn(&HashMap<String, String>) -> anyhow::Result<Option<Box<dyn StreamingOp>>> + Send + Sync,
+>;
 
 /// Streaming op interface (core abstraction).
 ///
@@ -440,7 +521,7 @@ pub enum OpIO {
     Unspecified,
     /// Raw bytes (default pipeline shape; e.g. `random`, decode outputs).
     Raw,
-    /// UTF-8 text (e.g. `uuid4`, `timestamp`, JSON/CSV text).
+    /// UTF-8 text (e.g. `uuid`, `timestamp`, JSON/CSV text).
     Utf8,
     /// Hex-encoded text (`hex:encode` output, `hex:decode` input).
     Hex,
@@ -665,6 +746,8 @@ fn apply_shortcut_marks(ops: &mut [Op]) {
                 | "dpa:pkcs8:to:pkcs1"
                 // sm2 format composite: private key -> SPKI public key PEM.
                 | "dpa:sm2:pubkey:extract"
+                // XOR convenience: dpa:xor with standard scheme and UTF-8 key.
+                | "dpa:bitwise:xor"
         ) {
             op.level = OpLevel::Shortcut;
         }
@@ -696,7 +779,6 @@ fn apply_io_declarations(ops: &mut [Op]) {
     set(ops, "dpa:random", Unspecified, Raw);
     set(ops, "dpa:random:hex", Unspecified, Hex);
     set(ops, "dpa:uuid", Unspecified, Utf8);
-    set(ops, "dpa:uuid4", Unspecified, Utf8);
     set(ops, "dpa:timestamp", Unspecified, Utf8);
     set(ops, "dpa:timestamp:to:date", Utf8, Utf8);
     set(ops, "dpa:filetime", Unspecified, Utf8);
@@ -825,12 +907,6 @@ fn apply_io_declarations(ops: &mut [Op]) {
         "sm4:decrypt",
         "sm4:mac",
         "rc4",
-        "tea:encode",
-        "tea:decode",
-        "xtea:encode",
-        "xtea:decode",
-        "xxtea:encode",
-        "xxtea:decode",
         "xor",
         "xor:bruteforce",
         "hkdf",
@@ -862,9 +938,7 @@ fn apply_io_declarations(ops: &mut [Op]) {
     }
     // -- transform: text transforms ----------------------------------------
     for t in [
-        "add:line-numbers",
         "atbash",
-        "case:convert",
         "count",
         "dedup",
         "defang:ip",
@@ -949,40 +1023,21 @@ fn apply_io_declarations(ops: &mut [Op]) {
     // `fork` is a control step (engine skips it) and stays Unspecified.
 }
 
-/// Process-wide op registry: built-ins plus loaded plugin
-/// ops are materialized exactly once, then served by reference. `find_op` uses a
-/// name index (O(1)); no per-step reallocation, no per-call `Box::leak`.
+/// Process-wide built-in registry: the built-in ops are materialized exactly
+/// once, then served by reference. Plugin ops live in a separate, append-only
+/// table (`PLUGIN_OPS`) so a plugin loaded *after* the built-ins were first
+/// touched is still visible; `find_op` resolves names through both indexes
+/// without allocating.
 struct Registry {
     ops: Vec<Op>,
     index: HashMap<String, usize>,
 }
 
-static REGISTRY: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+static BUILTIN_REGISTRY: OnceLock<Registry> = OnceLock::new();
 
-fn registry() -> &'static Registry {
-    REGISTRY.get_or_init(|| {
-        let mut ops = builtin_ops();
-        // Plugin ops must never silently shadow a built-in (nor one another):
-        // a name collision is skipped with a stderr warning instead of being
-        // overwritten into the registry index.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use std::collections::HashSet;
-            // Owned names so the sets never borrow `ops` (which is mutated by push).
-            let builtin: HashSet<String> = ops.iter().map(|o| o.name.to_string()).collect();
-            let mut seen = HashSet::new();
-            for op in crate::plugin::plugin_ops_vec() {
-                let name = op.name.clone();
-                if builtin.contains(&name) || !seen.insert(name) {
-                    eprintln!(
-                        "{}",
-                        crate::i18n::tf("msg.plugin_op_skipped", &[op.name.as_str()])
-                    );
-                    continue;
-                }
-                ops.push(op);
-            }
-        }
+fn builtin_registry() -> &'static Registry {
+    BUILTIN_REGISTRY.get_or_init(|| {
+        let ops = builtin_ops();
         let mut index = HashMap::with_capacity(ops.len());
         for (i, op) in ops.iter().enumerate() {
             index.insert(op.name.clone(), i);
@@ -991,9 +1046,112 @@ fn registry() -> &'static Registry {
     })
 }
 
+/// Append-only table of plugin ops, in load order. Each op is leaked once to a
+/// `&'static Op` (the plugin's shared library is never unloaded either, so the
+/// entry lives for the rest of the process); the table itself only ever grows.
+#[cfg(not(target_arch = "wasm32"))]
+struct PluginRegistry {
+    ops: Vec<&'static Op>,
+    index: HashMap<String, &'static Op>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static PLUGIN_OPS: OnceLock<RwLock<PluginRegistry>> = OnceLock::new();
+
+#[cfg(not(target_arch = "wasm32"))]
+fn plugin_registry() -> &'static RwLock<PluginRegistry> {
+    PLUGIN_OPS.get_or_init(|| {
+        RwLock::new(PluginRegistry {
+            ops: Vec::new(),
+            index: HashMap::new(),
+        })
+    })
+}
+
+/// Append plugin ops to the visible registry, in place, at any time.
+///
+/// Append-only by design: a plugin op must never shadow a built-in op, nor an
+/// op appended earlier; a colliding name is skipped with a stderr warning.
+/// Returns the number of ops actually appended.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn append_plugin_ops(ops: Vec<Op>) -> usize {
+    let builtin = builtin_registry();
+    let mut plugin = plugin_registry()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut appended = 0;
+    for op in ops {
+        if op.name.is_empty() {
+            eprintln!("{}", crate::i18n::t("err.plugin_op_empty_name"));
+            continue;
+        }
+        if op.name.starts_with("dpa:") {
+            eprintln!(
+                "{}",
+                crate::i18n::tf("err.plugin_op_reserved_prefix", &[op.name.as_str()])
+            );
+            continue;
+        }
+        if let Err(err) = validate_op_args(op.args) {
+            let (key, args): (&str, Vec<&str>) = match &err {
+                OpArgError::EmptyArgName => ("err.plugin_op_arg_empty", vec![op.name.as_str()]),
+                OpArgError::DuplicateArg(name) => (
+                    "err.plugin_op_arg_duplicate",
+                    vec![op.name.as_str(), name.as_str()],
+                ),
+                OpArgError::ReservedArg(name) => (
+                    "err.plugin_op_arg_reserved",
+                    vec![op.name.as_str(), name.as_str()],
+                ),
+            };
+            eprintln!("{}", crate::i18n::tf(key, &args));
+            continue;
+        }
+        if builtin.index.contains_key(&op.name) || plugin.index.contains_key(&op.name) {
+            eprintln!("{}", i18n::tf("msg.plugin_op_skipped", &[op.name.as_str()]));
+            continue;
+        }
+        // `find_op` / `all_ops` hand out `&'static Op`, so each appended op is
+        // leaked once. Bounded by the number of plugin ops loaded in the process.
+        let leaked: &'static Op = Box::leak(Box::new(op));
+        plugin.index.insert(leaked.name.clone(), leaked);
+        plugin.ops.push(leaked);
+        appended += 1;
+    }
+    appended
+}
+
 /// All visible ops: built-ins followed by loaded plugin ops (plugin ABI).
-pub fn all_ops() -> &'static [Op] {
-    &registry().ops
+///
+/// The plugin table is append-only, so loading plugins after this call makes
+/// their ops appear in the next snapshot. The result is a fresh snapshot of
+/// static references; it is meant for listing / discovery boundaries, not the
+/// per-step lookup path.
+pub fn all_ops() -> Vec<&'static Op> {
+    let builtin = builtin_registry();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let plugin = plugin_registry()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut out: Vec<&'static Op> = builtin.ops.iter().collect();
+        out.extend(plugin.ops.iter().copied());
+        out
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        builtin.ops.iter().collect()
+    }
+}
+
+/// User-visible ops: [`all_ops`] without the engine-level control step
+/// `dpa:fork` (which stays resolvable through `find_op` for flows, but must
+/// not appear in operation listings or counts exposed to hosts).
+pub fn visible_ops() -> Vec<&'static Op> {
+    all_ops()
+        .into_iter()
+        .filter(|o| o.name != "dpa:fork")
+        .collect()
 }
 
 /// Find an op by name: built-ins first, then loaded plugin ops.
@@ -1003,14 +1161,29 @@ pub fn all_ops() -> &'static [Op] {
 /// name without the `dpa:` prefix is auto-completed before lookup, so CLI
 /// output can be fed straight back into `dpa ops <name>` or flow references.
 pub fn find_op(name: &str) -> Option<&'static Op> {
-    let reg = registry();
-    if let Some(&i) = reg.index.get(name) {
-        return Some(&reg.ops[i]);
+    let builtin = builtin_registry();
+    if let Some(&i) = builtin.index.get(name) {
+        return Some(&builtin.ops[i]);
     }
     if !name.starts_with("dpa:") {
         let full = format!("dpa:{}", name);
-        if let Some(&i) = reg.index.get(&full) {
-            return Some(&reg.ops[i]);
+        if let Some(&i) = builtin.index.get(&full) {
+            return Some(&builtin.ops[i]);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let plugin = plugin_registry()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(op) = plugin.index.get(name) {
+            return Some(*op);
+        }
+        if !name.starts_with("dpa:") {
+            let full = format!("dpa:{}", name);
+            if let Some(op) = plugin.index.get(&full) {
+                return Some(*op);
+            }
         }
     }
     None
@@ -1064,6 +1237,88 @@ mod tests {
         let rhex = ops.iter().find(|o| o.name == "dpa:random:hex").unwrap();
         assert_eq!(rhex.level, OpLevel::Shortcut);
         assert_eq!(rhex.level.display(), "shortcut");
+    }
+
+    /// Argument metadata validation catches names that would break the CLI or
+    /// make an op definition ambiguous; every built-in op must pass.
+    #[test]
+    fn op_arg_validation_catches_bad_metadata() {
+        assert_eq!(
+            validate_op_args(&[ArgSpec::new("alpha", false, "")]),
+            Ok(())
+        );
+        assert_eq!(
+            validate_op_args(&[ArgSpec::new("", false, "")]),
+            Err(OpArgError::EmptyArgName)
+        );
+        assert_eq!(
+            validate_op_args(&[
+                ArgSpec::new("dup", false, ""),
+                ArgSpec::new("dup", true, "")
+            ]),
+            Err(OpArgError::DuplicateArg("dup".to_string()))
+        );
+        for reserved in OP_RESERVED_ARG_NAMES {
+            assert_eq!(
+                validate_op_args(&[ArgSpec::new(reserved, false, "")]),
+                Err(OpArgError::ReservedArg((*reserved).to_string())),
+                "reserved name {reserved} must be rejected"
+            );
+        }
+        for op in builtin_ops() {
+            assert!(
+                validate_op_args(op.args).is_ok(),
+                "built-in op {} has invalid arg metadata: {:?}",
+                op.name,
+                validate_op_args(op.args)
+            );
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn append_plugin_ops_rejects_invalid_metadata() {
+        fn run(_: &[u8], _: &std::collections::HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+        let bad_prefix = crate::op!(
+            "dpa:not_a_builtin",
+            "transform",
+            "test",
+            "bad",
+            "test",
+            &[],
+            run
+        );
+        const BAD_RESERVED_ARGS: &[ArgSpec] = &[ArgSpec::new("output_format", false, "")];
+        const BAD_DUP_ARGS: &[ArgSpec] =
+            &[ArgSpec::new("x", false, ""), ArgSpec::new("x", false, "")];
+        let bad_reserved = crate::op!(
+            "plugin:test:bad_reserved",
+            "transform",
+            "test",
+            "bad",
+            "test",
+            BAD_RESERVED_ARGS,
+            run
+        );
+        let bad_duplicate = crate::op!(
+            "plugin:test:bad_duplicate",
+            "transform",
+            "test",
+            "bad",
+            "test",
+            BAD_DUP_ARGS,
+            run
+        );
+        assert_eq!(
+            append_plugin_ops(vec![bad_prefix, bad_reserved, bad_duplicate]),
+            0,
+            "invalid plugin metadata must never be appended to the registry"
+        );
+        assert!(find_op("dpa:not_a_builtin").is_none());
+        assert!(find_op("plugin:test:bad_reserved").is_none());
+        assert!(find_op("plugin:test:bad_duplicate").is_none());
     }
 
     /// Numeric-op argument parsing accepts explicit radix prefixes

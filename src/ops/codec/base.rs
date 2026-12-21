@@ -1840,18 +1840,18 @@ pub(crate) fn base45_encode(
     while i < data.len() {
         if i + 1 < data.len() {
             let x = (data[i] as u32) * 256 + data[i + 1] as u32;
-            let v0 = x / 2025;
-            let rem = x % 2025;
-            let v1 = rem / 45;
-            let v2 = rem % 45;
+            // RFC 9285: least-significant base-45 digit comes first.
+            let v0 = x % 45;
+            let v1 = (x / 45) % 45;
+            let v2 = x / 2025;
             out.push(BASE45_ALPHABET[v0 as usize]);
             out.push(BASE45_ALPHABET[v1 as usize]);
             out.push(BASE45_ALPHABET[v2 as usize]);
             i += 2;
         } else {
             let x = data[i] as u32;
-            out.push(BASE45_ALPHABET[(x / 45) as usize]);
             out.push(BASE45_ALPHABET[(x % 45) as usize]);
+            out.push(BASE45_ALPHABET[(x / 45) as usize]);
             i += 1;
         }
     }
@@ -1887,7 +1887,8 @@ pub(crate) fn base45_decode(
     while i < vals.len() {
         let rem = vals.len() - i;
         if rem >= 3 {
-            let x = vals[i] * 2025 + vals[i + 1] * 45 + vals[i + 2];
+            // RFC 9285: least-significant base-45 digit comes first.
+            let x = vals[i] + vals[i + 1] * 45 + vals[i + 2] * 2025;
             if x > 0xFFFF {
                 anyhow::bail!("base45 group value {x} exceeds 2 bytes");
             }
@@ -1895,7 +1896,7 @@ pub(crate) fn base45_decode(
             out.push((x & 0xFF) as u8);
             i += 3;
         } else if rem == 2 {
-            let x = vals[i] * 45 + vals[i + 1];
+            let x = vals[i] + vals[i + 1] * 45;
             if x > 0xFF {
                 anyhow::bail!("base45 trailing group value {x} exceeds 1 byte");
             }
@@ -2837,12 +2838,12 @@ mod tests {
     fn base45_vectors() {
         // Hand-computed RFC 9285 vectors: 1 byte -> 2 chars, 2 bytes -> 3 chars.
         let a = base45_encode(b"A", &HashMap::new()).unwrap();
-        assert_eq!(a, b"1K");
+        assert_eq!(a, b"K1");
         let ab = base45_encode(b"AB", &HashMap::new()).unwrap();
-        assert_eq!(ab, b"8BB");
+        assert_eq!(ab, b"BB8");
         let hello = base45_encode(b"Hello!!", &HashMap::new()).unwrap();
         // space (index 36) is a legitimate alphabet character
-        assert_eq!(hello, b"96%DV E290X");
+        assert_eq!(hello, b"%69 VD92EX0");
     }
 
     #[test]
@@ -2886,7 +2887,7 @@ mod tests {
         }
         // Two trailing symbols remain valid (1 input byte -> 2 symbols).
         assert_eq!(
-            base45_decode(b"1K", &HashMap::new()).unwrap(),
+            base45_decode(b"K1", &HashMap::new()).unwrap(),
             b"A",
             "two-symbol trailing group must still decode"
         );

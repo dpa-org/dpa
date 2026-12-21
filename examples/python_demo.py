@@ -34,12 +34,12 @@ print("batch:", outs)
 # 3) A flow file plus an input file, written to a temporary directory.
 with TemporaryDirectory() as tmp:
     tmp = Path(tmp)
-    (tmp / "hash.yaml").write_text(
+    (tmp / "hash.dpaf").write_text(
         "steps:\n  - op: dpa:sha256\n  - op: dpa:hex:encode\n", encoding="utf-8"
     )
     (tmp / "in.txt").write_bytes(b"abc")
     result = dpa.run_file(
-        str(tmp / "hash.yaml"), str(tmp / "in.txt"), output_format="hex"
+        str(tmp / "hash.dpaf"), str(tmp / "in.txt"), output_format="hex"
     )
     print("file:", result)
 

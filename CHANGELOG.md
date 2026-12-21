@@ -6,15 +6,254 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-21
+
+### Added
+
+- Public provider-side contract: `docs/API_CONTRACT.md` and
+  `docs/API_CONTRACT.zh-CN.md` define the stable Rust library surface (including
+  the new `ops::OP_RESERVED_ARG_NAMES` / `ops::validate_op_args` /
+  `OpArgError`), the Python/WASM export lists, operation-registry visibility
+  rules, plugin metadata validation, 1.x compatibility rules and the downstream
+  release handoff protocol; the release checklists link to it.
+- Shared `ops::visible_ops()` helper filters out the hidden engine control step
+  `dpa:fork` from user-facing listings; `dpa list`, Python `list_ops()`,
+  `dpa-wasm` `list_ops()` and `meta()` now agree on the visible op count (224
+  used to be 225 in WASM and Python).
+- High-risk error-path regression suite (`tests/error_paths.rs`, 10 tests):
+  a registry-wide malformed-argument no-panic sweep over every op on both the
+  in-memory and streaming paths, plus targeted malformed-input/invalid-argument
+  assertions for codec decoders, block/stream ciphers and KDFs, signature
+  verification, all six compression formats, protocol/crypto/analyze parsers,
+  hash/checksum variants, transforms and generators. Streaming decoders and
+  compressors are checked for error parity with the in-memory path.
+- Generated operation reference: `docs/ops-reference.md` and
+  `docs/ops-reference.zh-CN.md` list every built-in operation from the
+  registry (`scripts/gen_ops_reference.py`, `--check` mode wired into CI so the
+  reference cannot drift from `dpa list` / `dpa ops`).
+- Release checklist (`docs/RELEASE_CHECKLIST.md`) and performance baseline
+  (`docs/benchmarks.md`) with Chinese counterparts.
+- Python bindings: `load_plugins(path) -> int` (explicit plugin directory,
+  append-only registry, returns the number of ops added; missing path raises
+  `RuntimeError`), `flow_to_dict(flow) -> dict` and `flow_to_yaml(flow) -> str`
+  (engine-side flow document parsing / block-style YAML serialization
+  via `flow::to_yaml`, empty `steps` allowed, `meta.schema_version` filled in).
+  The module now exports 10 functions (was 7).
+- Python streaming bindings for large inputs: `run_file_stream(flow, input_path,
+  output_path, output_format=None)` executes file-to-file incrementally through
+  the engine's streaming handler chain with an atomic output commit (no
+  whole-file read and no 1 GiB `run_file` cap; GIL released while running), and
+  `open_stream(flow, output_format=None)` returns a `StreamSession` with
+  `feed(chunk) -> bytes`, one-shot `finish() -> bytes`, and a `finished`
+  property (GIL released while waiting on chunk processing). Both accept flow
+  text or a `{steps: [...]}` dict; sessions preserve barrier fallbacks,
+  per-step output caps and step-numbered errors, and reject flows containing
+  `dpa:fork` at init. The module now exports 12 functions plus
+  `StreamSession`. README / README.zh-CN.md document the new entry points.
+- Per-op golden vector suite (`tests/op_golden.rs`), starting with the complete
+  hash category: 35 ops / 85 independent reference vectors (Python hashlib,
+  pycryptodome, xxhash, bitwise CRC/Fletcher reference code, libfuzzy
+  signatures) checked on both the in-memory and streaming paths, plus a
+  coverage test that fails if any hash op lacks a vector.
+- Generate-category golden vectors: 47 independent reference vectors across the
+  deterministic generate ops (De Bruijn, filetime/unix conversions, timestamp
+  to date, UUID v3/v5, RFC 4226/6238 HOTP/TOTP) plus property assertions for
+  clock/random ops (`filetime`, `timestamp`, `random`, `random:hex`, `uuid`,
+  `prime`). All 12 generate ops are covered; hand-written behavior
+  boundaries added to `docs/op-semantics.md` / `docs/op-semantics.zh-CN.md`
+  section 9.
+- Hand-written
+  behavior boundaries for the hash family added to `docs/op-semantics.md` and
+  `docs/op-semantics.zh-CN.md` (section 8).
+- Codec-category golden vectors: 136 independent reference vectors across all
+  65 codec ops (Base/Hex/URL/HTML/UTF-8/UTF-16/hexdump/EBCDIC, QP, punycode,
+  CSV/JSON/YAML/XML, PEM/PKCS/JWK/key extraction, gzip/zlib/deflate/brotli/lzma/
+  bzip2). Decompress vectors use Python-produced streams, compress streams are
+  pinned after independent Python decompression, and every vector is checked on
+  both in-memory and streaming paths. Hand-written behavior boundaries for the
+  whole codec family added to `docs/op-semantics(.zh-CN).md` section 10.
+- Crypto-category golden vectors: 83 independent reference vectors across all
+  30 crypto ops (AES/Blowfish/DES/3DES/SM4 block modes including GCM and AAD,
+  SM4-CBC-MAC/CMAC, ChaCha20, RC4, TEA/XTEA/XXTEA, XOR
+  schemes with XOR bruteforce, HMAC/PBKDF2/HKDF, RSA/ECDSA/SM2 verify).
+  Expected outputs come from pycryptodome, cryptography, Python hmac/hashlib,
+  gmssl SM3 and pure-Python references covering ChaCha20, TEA family, XOR,
+  HKDF, PBKDF2 and SM4-CMAC; every vector is checked on both the in-memory
+  and streaming paths. Hand-written behavior boundaries for the crypto family
+  added to `docs/op-semantics(.zh-CN).md` section 11.
+- Transform-category golden vectors: 113 independent reference vectors across
+  all 52 registered transform entries (reverse, upper/lower/swapcase/trim,
+  atbash, remove:null, replace/substitute, rot13/rot47/rot13:bruteforce,
+  vigenere and rail-fence encode/decode, and/or/xor/not/rotate/shift, byteswap,
+  dedup, json pretty/minify/get, regex match/replace, take/drop/head/tail,
+  count, split/filter, defang ip/ipv6/url, sets union/intersection/difference,
+  sort/unique, the five protocol strip ops, plus the `dpa:fork` identity
+  control step). Expected outputs come from independent Python references
+  written from the specifications; the seven bitwise ops, byteswap, dedup and
+  not are also replayed on the streaming path with an empty chunk between
+  halves. Hand-written behavior boundaries added to
+  `docs/op-semantics(.zh-CN).md` section 12.
+- Analyze-category golden vectors: 77 independent reference vectors across all
+  23 analyze ops (file type, hash-length candidates, entropy, byte frequency,
+  normalized IC, Hamming/Levenshtein/Jaccard distances, datetime
+  parse/translate/delta, Ethernet/IPv4/IPv6/TCP/UDP/TLS parsers, X.509, CSR,
+  SSH keys, ASN.1 DER tree, SM2 public/private key parsing). Expected outputs
+  come from independent Python references (stdlib plus cryptography/asn1crypto
+  fixtures, including deterministic Ed25519 SAN certificate and RSA CSR inputs).
+  Hand-written behavior boundaries added to `docs/op-semantics(.zh-CN).md`
+  section 13.
+- Extract-category golden vectors: 48 independent reference vectors across all
+  8 extract ops (strings, URLs, emails, IPS with IPv6/remove-local, hashes with
+  length filters and candidate annotations, domains with extension/extra TLD
+  filters and underscore handling, MAC notations, dates). Expected outputs come
+  from an independently written Python reference implementation (standard
+  library `re`), not engine round-trips. Hand-written behavior boundaries
+  added to `docs/op-semantics.md` / `docs/op-semantics.zh-CN.md` section 14;
+  cumulative registered coverage is now 225/225 (224/224 visible).
+
+### Removed
+
+- `dpa:add:line-numbers` and `dpa:case:convert` are no longer built-in
+  operations. They are editor / programmer conveniences rather than data
+  transformation steps, so they leave the core registry before 1.0.0 freezes
+  the operation IDs; they may return as plugin operations (`cc-extras`).
+  The built-in count drops from 233 to 231.
+- Deprecated compatibility aliases removed from the built-in registry ahead of
+  1.0.0: `dpa:tea:encode` / `dpa:tea:decode` (use `dpa:tea:encrypt` /
+  `dpa:tea:decrypt`), `dpa:xtea:encode` / `dpa:xtea:decode` (use
+  `dpa:xtea:encrypt` / `dpa:xtea:decrypt`), `dpa:xxtea:encode` /
+  `dpa:xxtea:decode` (use `dpa:xxtea:encrypt` / `dpa:xxtea:decrypt`), and
+  `dpa:uuid4` (use `dpa:uuid`). Behavior of the canonical ops is unchanged;
+  aliases are documented in `docs/op-semantics(.zh-CN).md` section 6. The
+  visible built-in count drops from 231 to 224 (registered entries 232 to 225,
+  including hidden `dpa:fork`), matching option 3 of the 1.0 op inventory.
+  `dpa:bitwise:xor` remains and is now marked `shortcut` (equivalent to
+  `dpa:xor` with the `standard` scheme and a UTF-8 key).
+
 ### Changed
 
+- Dependency refresh before 1.0.0: `brotli` 9.1.6, `clap` 4.6.10,
+  `clap_complete` 4.6.12, `js-sys` 0.3.107, and `wasm-bindgen` 0.2.130
+  (superseding the corresponding Dependabot updates).
+- Plugin macro `dpa_plugin!` now parses entries one by one, so `stream` and an
+  optional `output_kind` (`bytes` / `utf8` / `json` / `yaml` / `hex`, default
+  `bytes`) can be set independently per op; a plugin may mix streaming and
+  whole-buffer ops. The macro exports the optional
+  `dpa_plugin_op_output_kind(i)` symbol (ABI v2 compatible); the host reads it
+  into `Op.output_kind` and falls back to `bytes` when absent, null or unknown.
+  Plugin op naming keeps `plugin:<crate>:<name>` as a recommendation only —
+  any prefix except `dpa:` is valid (`cc:*` / `ctf:*` collections included).
+- Python bindings: `run_batch` accepts flow text or a `{"steps": [...]}` dict
+  directly; `run`, `run_batch`, `run_op`, `inspect`, `flow_to_dict` and
+  `flow_to_yaml` release the GIL while the engine runs.
+- Plugin op registry is now **append-only**: plugin ops are appended to the
+  visible op registry as soon as their library loads, so plugins loaded after
+  the built-in registry was first accessed (`all_ops()` / `find_op()`) are
+  still visible in lookups, listings and library hosts (desktop, Python).
+  `ops::all_ops()` now returns `Vec<&'static Op>` (was `&'static [Op]`);
+  `ops::find_op` keeps returning `Option<&'static Op>`. Loading the same
+  library twice in one process is a no-op, and colliding names are still
+  skipped with a warning (never shadowed). No unload or hot reload.
+- Adopted `.dpaf` as the canonical extension for DPA Flow files. Flows remain
+  UTF-8 YAML, and `.yaml` / `.yml` files continue to be accepted.
+- Plugin op naming: the demo op is now `plugin:demo:rot` (was
+  `dpa:plugin:rot`). `docs/PLUGIN.md` recommends `plugin:<crate>:<name>` for
+  plugin ops and reserves the `dpa:` prefix for built-in operations; a plugin
+  op that collides with a built-in is skipped with a warning.
 - Migrated `bzip2` to 0.6 with its pure Rust backend, removing the C build
   dependency while preserving bzip2 compatibility tests.
+- Updated `serde` to 1.0.230 (1.0.229 was yanked from crates.io).
 
 ### Security
 
 - Updated `serde_json` to 1.0.157 to address `RawValue` validation and
   recursion-limit bypass issues (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
+- Updated `ecdsa` to 0.17.1 for RUSTSEC-2026-0675: in 0.17.0 the P-521 prehash
+  conversion used the wrong bit window, so long prehashes could reuse the
+  RFC 6979 nonce and expose a signing key. dpa only verifies signatures, and
+  only on P-256 / P-384 / secp256k1 (P-521 SPKI keys are rejected), so the
+  affected path was never reachable here — the bump keeps the advisory gate
+  green without an ignore entry.
+
+### Fixed
+
+- Plugin loading now validates operation metadata at the registry boundary
+  (`ops::validate_op_args` + prefix check): plugin ops with an empty name, a
+  reserved `dpa:` prefix, an empty/duplicate argument name or an argument name
+  reserved by `dpa op` common options are skipped with a localized stderr
+  warning instead of being registered. Updated `docs/PLUGIN(.zh-CN).md` (which
+  previously also described `dpa:` as reserved for official plugins).
+- `dpa op <name>` now rejects op argument names that collide with the common
+  options using the actual clap ids and long names (`output_format` /
+  `output-format`, `max-step-output-bytes`, `explain`, `help`, etc.) instead of
+  letting clap panic with a duplicate-argument error. Plugin ops can no longer
+  crash the CLI by declaring a parameter such as `output_format`; a regression
+  test covers the reserved-name check.
+- `dpa:gzip:compress` no longer panics when `filename` or `comment` contains a
+  NUL byte: both are validated up front (including the `fhcrc` path) and return
+  a normal error (`err.gzip_filename_nul` / `err.gzip_comment_nul`), keeping the
+  in-memory and streaming paths consistent.
+- TEA/XTEA/XXTEA now reject an unknown `padding` value (`err.tea_unknown_padding`)
+  on both encrypt and decrypt instead of silently falling back to `zero`.
+- `dpa:substitute` now rejects reversed byte ranges such as `z-a`
+  (`err.substitute_range_order`) instead of silently treating them as literal
+  characters.
+- `dpa:pbkdf2` now rejects `iterations=0` (`err.kdf_iterations_zero`) instead of
+  returning a result equivalent to one iteration; the documented `>= 1` bound is
+  enforced.
+- `dpa:uuid` now rejects unknown `version` values (`err.uuid_bad_version`)
+  instead of silently producing a v4 UUID.
+- `dpa:prime` now rejects invalid `grade` booleans (via `parse_bool`) and
+  `rounds=0` (`err.prime_rounds_zero`); zero rounds previously skipped every
+  Miller-Rabin check and could return a composite candidate.
+- `dpa:rot13:bruteforce` now errors on non-numeric `sample_length` /
+  `sample_offset` (`err.int_invalid`) instead of silently falling back to the
+  defaults.
+- `dpa:asn1:parse` now accepts hex input containing ASCII whitespace
+  (spaces, tabs, newlines) as the input sniffer intended: whitespace is
+  stripped before hex decoding instead of making the input fall through to
+  raw DER bytes and fail with a DER length error. Covered by the
+  `asn1:parse/hex-with-spaces` golden vector.
+- Help text for several analyze/crypto ops now matches the implementation:
+  `dpa:ic` is described as the normalized 0..1 Index of Coincidence (was
+  "0-26 scale"), `dpa:csr:parse` no longer claims signature validation,
+  `dpa:sm2:parse` / `dpa:sm2:key:parse` describe PEM/DER SPKI and PKCS#8/SEC1
+  inputs (and `raw` as DER hex output), and `dpa:sm2:verify` documents its
+  PEM/DER SPKI key, hex/base64 encoding and der/raw signature modes.
+- `docs/op-semantics(.zh-CN).md` no longer claims that `dpa:split` drops the
+  empty segment after a trailing delimiter; the implementation (and the new
+  `split/trailing-delimiter` golden vector) preserves it, so `"a,"` with the
+  default join produces `"a\n"`. The stale alignment and divergence rows were
+  corrected in both languages.
+- Streaming `dpa:xor` with `scheme=cascade` no longer consumes its pending
+  last byte on an empty write chunk (which keyed the byte with 0 and emitted it
+  early, producing output that differed from the in-memory path). Empty chunks
+  are now no-ops in the cascade branch; found by the crypto golden vectors.
+- Plugin ops declared without `stream` now fall back to the engine's barrier
+  buffer on the streaming path instead of failing stream init with
+  `op ... has no streaming factory`; `dpa_plugin_op_stream_init` returns null
+  without setting an error for such entries. `plugins/demo` gains
+  `plugin:demo:hex` as a whole-buffer `output_kind: "hex"` example, covered by
+  the plugin smoke test's streaming-path fallback check.
+- `dpa:base45:encode` / `dpa:base45:decode` now follow RFC 9285 digit order
+  (least-significant base-45 digit first): `AB` encodes to `BB8` and
+  `Hello!!` to `%69 VD92EX0`. Both directions previously used big-endian digit
+  order, producing non-standard output that other Base45 readers rejected.
+- `dpa:xml:to-json` now preserves self-closing elements (`<empty/>`,
+  `<item id="1"/>`) instead of dropping them; they fold to `{}` or an
+  attribute-only object, matching the start-tag + end-tag form.
+- Streaming `dpa:html:encode` with `encode_all=true` now buffers the whole input
+  before encoding, so a multi-byte UTF-8 character split across chunks is
+  emitted as one Unicode entity (`&#xE9;`) instead of per-byte entities
+  (`&#xC3;&#xA9;`), matching the in-memory path.
+- Streaming `dpa:gzip:compress` / `dpa:zlib:compress` no longer grow their
+  output buffer until OOM (allocation abort at ~64 GiB) when a streaming
+  caller feeds an empty chunk. miniz reports `BufError` with zero progress
+  for `FlushCompress::None` on an empty slice, which the shared pump
+  misread as "output buffer too small"; empty chunks now feed nothing and
+  produce no output. Found by the new cross-op contract suite
+  (`tests/op_contract.rs`), which also adds streaming/in-memory parity and
+  compress round-trip checks with empty chunks interleaved for every op.
 
 ## [1.0.0-rc3] - 2026-11-22
 
@@ -352,7 +591,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`lorem:ipsum` removed**: the placeholder generator op was dropped from the
   registry and docs.
 
-## [1.0.0] - 2026-10-15
+## [1.0.0-rc1] - 2026-10-15
 
 First public release.
 
@@ -425,5 +664,7 @@ First public release.
 - ChaCha20 keystream is limited to 256 GiB per key/nonce pair (RFC 8439
   32-bit counter); re-key before that.
 
+[1.0.0-rc1]: https://github.com/dpa-org/dpa/releases/tag/v1.0.0-rc1
+[1.0.0-rc2]: https://github.com/dpa-org/dpa/releases/tag/v1.0.0-rc2
 [1.0.0-rc3]: https://github.com/dpa-org/dpa/releases/tag/v1.0.0-rc3
 [1.0.0]: https://github.com/dpa-org/dpa/releases/tag/v1.0.0

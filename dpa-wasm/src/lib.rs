@@ -2,8 +2,7 @@
 //!
 //! This is the *engine-layer* binding only - no GUI. It mirrors the pyo3 binding
 //! (`src/python.rs`): flow YAML in, bytes in, rendered bytes out, all through
-//! `engine::process_bytes_stream`. Callers can build a Web UI on top later
-//! (v1.0+, separate repo).
+//! `engine::process_bytes_stream`. Callers can build a Web UI on top.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -196,10 +195,11 @@ pub fn run_batch(
     Ok(out)
 }
 
-/// List built-in ops: `dpa_wasm.list_ops(category?) -> JSON string`.
+/// List user-visible built-in ops (excluding the hidden engine control step
+/// `dpa:fork`): `dpa_wasm.list_ops(category?) -> JSON string`.
 #[wasm_bindgen]
 pub fn list_ops(category: Option<String>) -> String {
-    let mut all: Vec<&ops::Op> = ops::all_ops().iter().collect();
+    let mut all: Vec<&ops::Op> = ops::visible_ops();
     if let Some(c) = category {
         all.retain(|o| o.category == c);
     }
@@ -289,13 +289,14 @@ const SCHEMA_VERSION: &str = "1";
 /// `dpa_wasm.meta() -> {version, schema_version, ops_total, categories}`.
 #[wasm_bindgen]
 pub fn meta() -> String {
-    let mut categories: Vec<String> = ops::all_ops().iter().map(|o| o.category.clone()).collect();
+    let all = ops::visible_ops();
+    let mut categories: Vec<String> = all.iter().map(|o| o.category.clone()).collect();
     categories.sort();
     categories.dedup();
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "schema_version": SCHEMA_VERSION,
-        "ops_total": ops::all_ops().len(),
+        "ops_total": all.len(),
         "categories": categories,
     })
     .to_string()

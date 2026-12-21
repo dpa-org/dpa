@@ -135,33 +135,7 @@ pub fn ops() -> Vec<Op> {
                     format: crate::ops::ArgFormat::Utf8,
                 },
             ],
-            uuid4
-        ),
-        op!(
-            "dpa:uuid4",
-            "generate",
-            "op.uuid4.desc",
-            &[
-                ArgSpec {
-                    name: "version",
-                    required: false,
-                    description: "op.uuid4.arg.version",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-                ArgSpec {
-                    name: "namespace",
-                    required: false,
-                    description: "op.uuid4.arg.namespace",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-                ArgSpec {
-                    name: "name",
-                    required: false,
-                    description: "op.uuid4.arg.name",
-                    format: crate::ops::ArgFormat::Utf8,
-                },
-            ],
-            uuid4
+            generate_uuid
         ),
         op!(
             "dpa:random",
@@ -507,7 +481,7 @@ fn parse_namespace(ns: &str) -> anyhow::Result<[u8; 16]> {
 
 /// RFC 4122 UUID generator. Supports versions 1 (time+node), 3/5 (name-based
 /// MD5/SHA-1) and 4 (random, the default).
-fn uuid4(_input: &[u8], args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
+fn generate_uuid(_input: &[u8], args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
     let version = args.get("version").map(|s| s.as_str()).unwrap_or("4");
     let mut b = [0u8; 16];
     match version {
@@ -557,12 +531,13 @@ fn uuid4(_input: &[u8], args: &HashMap<String, String>) -> anyhow::Result<Vec<u8
             b[6] = (b[6] & 0x0F) | if version == "3" { 0x30 } else { 0x50 };
             b[8] = (b[8] & 0x3F) | 0x80;
         }
-        _ => {
-            // Version 4: fully random.
+        "4" => {
+            // Fully random UUIDv4.
             rand::rng().fill_bytes(&mut b);
             b[6] = (b[6] & 0x0f) | 0x40;
             b[8] = (b[8] & 0x3f) | 0x80;
         }
+        other => anyhow::bail!("{}", i18n::tf("err.uuid_bad_version", &[other])),
     }
     Ok(format_uuid(&b))
 }
@@ -607,8 +582,8 @@ mod tests {
     }
 
     #[test]
-    fn uuid4_format_and_version() {
-        let out = uuid4(b"", &HashMap::new()).unwrap();
+    fn generate_uuid_format_and_version() {
+        let out = generate_uuid(b"", &HashMap::new()).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert_eq!(s.len(), 36);
         assert_eq!(&s[14..15], "4", "UUID version bits should be 4: {}", s);
@@ -717,12 +692,12 @@ mod tests {
 
     #[test]
     fn uuid_versions_and_namespaces() {
-        let out = String::from_utf8(uuid4(b"", &HashMap::new()).unwrap()).unwrap();
+        let out = String::from_utf8(generate_uuid(b"", &HashMap::new()).unwrap()).unwrap();
         assert_eq!(out.len(), 36);
         assert_eq!(out.chars().nth(14), Some('4'));
         // v1: version nibble 1, valid hyphen layout.
         let args = HashMap::from([("version".to_string(), "1".to_string())]);
-        let out1 = String::from_utf8(uuid4(b"", &args).unwrap()).unwrap();
+        let out1 = String::from_utf8(generate_uuid(b"", &args).unwrap()).unwrap();
         assert_eq!(out1.chars().nth(14), Some('1'));
         assert_eq!(out1.chars().nth(8), Some('-'));
         // v3 (MD5, DNS namespace) is deterministic.
@@ -731,8 +706,8 @@ mod tests {
             ("namespace".to_string(), "dns".to_string()),
             ("name".to_string(), "www.example.org".to_string()),
         ]);
-        let a = String::from_utf8(uuid4(b"", &v3).unwrap()).unwrap();
-        let b = String::from_utf8(uuid4(b"", &v3).unwrap()).unwrap();
+        let a = String::from_utf8(generate_uuid(b"", &v3).unwrap()).unwrap();
+        let b = String::from_utf8(generate_uuid(b"", &v3).unwrap()).unwrap();
         assert_eq!(a, b);
         assert_eq!(a.chars().nth(14), Some('3'));
         // v5 (SHA-1, URL namespace) is deterministic.
@@ -741,23 +716,23 @@ mod tests {
             ("namespace".to_string(), "url".to_string()),
             ("name".to_string(), "example.com".to_string()),
         ]);
-        let a5 = String::from_utf8(uuid4(b"", &v5).unwrap()).unwrap();
+        let a5 = String::from_utf8(generate_uuid(b"", &v5).unwrap()).unwrap();
         assert_eq!(a5.chars().nth(14), Some('5'));
         // v3/v5 require namespace and name.
         let only_v = HashMap::from([("version".to_string(), "3".to_string())]);
-        assert!(uuid4(b"", &only_v).is_err());
+        assert!(generate_uuid(b"", &only_v).is_err());
         let no_name = HashMap::from([
             ("version".to_string(), "3".to_string()),
             ("namespace".to_string(), "dns".to_string()),
         ]);
-        assert!(uuid4(b"", &no_name).is_err());
+        assert!(generate_uuid(b"", &no_name).is_err());
         // Bad namespace errors.
         let bad_ns = HashMap::from([
             ("version".to_string(), "3".to_string()),
             ("namespace".to_string(), "not-a-uuid".to_string()),
             ("name".to_string(), "x".to_string()),
         ]);
-        assert!(uuid4(b"", &bad_ns).is_err());
+        assert!(generate_uuid(b"", &bad_ns).is_err());
     }
 }
 
@@ -985,7 +960,10 @@ fn is_probable_prime(n: &num_bigint::BigUint, rounds: usize) -> bool {
 fn prime(_input: &[u8], args: &HashMap<String, String>) -> anyhow::Result<Vec<u8>> {
     // Reject bit widths below 64 (err.range reports 64..=4096).
     let bits = range_arg(args, "bits", 512, 64, 4096)? as usize;
-    let grade = args.get("grade").map(|s| s.as_str()).unwrap_or("false") == "true";
+    let grade = match args.get("grade") {
+        Some(s) => crate::ops::parse_bool(s)?,
+        None => false,
+    };
     let fmt = args.get("format").map(|s| s.as_str()).unwrap_or("decimal");
     // grade=false defaults to 24 rounds (was 7); an explicit
     // `rounds` argument always overrides the grade-based default.
@@ -1005,6 +983,9 @@ fn prime(_input: &[u8], args: &HashMap<String, String>) -> anyhow::Result<Vec<u8
             }
         }
     };
+    if rounds == 0 {
+        anyhow::bail!("{}", i18n::t("err.prime_rounds_zero"));
+    }
     let mut candidate = rand_odd_bigint(bits);
     let mut attempts = 0u32;
     while !is_probable_prime(&candidate, rounds) {
@@ -1218,10 +1199,11 @@ mod generate_tests {
                 .unwrap();
         let n2 = num_bigint::BigUint::parse_bytes(out2.as_bytes(), 10).unwrap();
         assert!(is_probable_prime(&n2, 2));
-        // Invalid rounds value is rejected; 0 rounds is tolerated (no checks).
+        // Invalid rounds value is rejected; 0 rounds would accept any odd
+        // candidate without a single Miller-Rabin check, so it errors too.
         assert!(prime(b"", &args(&[("bits", "64"), ("rounds", "abc")])).is_err());
         assert!(prime(b"", &args(&[("bits", "64"), ("rounds", "-3")])).is_err());
-        assert!(prime(b"", &args(&[("bits", "64"), ("rounds", "0")])).is_ok());
+        assert!(prime(b"", &args(&[("bits", "64"), ("rounds", "0")])).is_err());
         // Empty rounds string falls back to the default.
         assert!(prime(b"", &args(&[("bits", "64"), ("rounds", "")])).is_ok());
     }

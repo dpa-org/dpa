@@ -7,8 +7,9 @@
 
 [English](README.md) | 简体中文
 
-dpa 在命令行上运行多步的数据变换与分析流程。流程是一份 YAML 文件：一串带参数的操作，
-因此可以被审阅、纳入版本管理、反复运行，而不必每次重敲。
+dpa 在命令行上运行多步的数据变换与分析流程。流程保存为 DPA Flow 文件（`.dpaf`），
+内容是一份包含有序操作及参数的 UTF-8 YAML 文档。流程可以被审阅、纳入版本管理、反复运行，
+而不必每次重敲；`.yaml` 和 `.yml` 扩展名继续作为兼容格式接受。
 
 它面向会反复做同一类工作的人：解码样本、计算哈希、解析头部与证书、提取指标，并把
 这些步骤跑在一个文件或整个目录上。
@@ -20,8 +21,7 @@ dpa 在命令行上运行多步的数据变换与分析流程。流程是一份 
   以及 macOS 通用二进制。
 - **从源码构建**：Rust 1.89 或更新版本，`cargo build --release`，产物为
   `target/release/dpa`。
-- **crates.io**：`dpa` crate 名由本项目持有（当前是 0.0.0 占位）；1.0.0 发布后
-  `cargo install dpa` 即可安装命令。
+- **crates.io**：`cargo install dpa` 即可安装命令。
 
 ## 快速上手
 
@@ -34,7 +34,7 @@ $ dpa op base64:decode input.txt
 hello
 ```
 
-把同样的工作写成一份可保留的流程 —— `flow.yaml`：
+把同样的工作写成一份可保留的流程 —— `decode.dpaf`：
 
 ```yaml
 steps:
@@ -45,7 +45,7 @@ steps:
 
 ```console
 $ printf '48656C6C6F' > input.hex
-$ dpa run flow.yaml input.hex
+$ dpa run decode.dpaf input.hex
 185f8db32271fe25f561a6fc938b2e264306ec304eda518007d1764826381969
 ```
 
@@ -54,7 +54,7 @@ $ dpa run flow.yaml input.hex
 
 ## 功能
 
-- **流程即代码**：`dpa run flow.yaml input` 按顺序执行流程中的步骤。同一份流程可用于
+- **流程即代码**：`dpa run decode.dpaf input` 按顺序执行流程中的步骤。同一份流程可用于
   文件、标准输入或整个目录。
 - **单个操作**：`dpa op <名字>` 直接运行一个操作，无需流程文件。参数取自操作自身，
   因此 `dpa op aes:decrypt --help` 会列出它的参数。
@@ -62,7 +62,7 @@ $ dpa run flow.yaml input.hex
   不受可用内存限制。
 - **批量模式**：目录会展开为其中的文件（`-r` 递归），文件并行处理（`-j N`），单个
   文件失败不会中止整批。
-- **233 个内置操作**，分 7 类 —— `dpa list` 查看完整列表：
+- **224 个内置操作**，分 7 类 —— `dpa list` 查看完整列表：
 
   | 分类 | 内容 |
   | --- | --- |
@@ -123,19 +123,19 @@ dpa op xor --help
 dpa ops xor
 
 # 运行流程文件
-dpa run flow.yaml input.bin
+dpa run decode.dpaf input.bin
 
 # 只运行前 N 步后停止（用于检查中间输出）
-dpa run flow.yaml input.bin --to-step 2
+dpa run decode.dpaf input.bin --to-step 2
 
 # 每步可观测：字节数、前 16 字节（hex 预览）、耗时输出到 stderr
-dpa run -v flow.yaml input.bin
+dpa run -v decode.dpaf input.bin
 
 # 批量：目录输入，递归，4 个并行任务，输出到目录
-dpa run flow.yaml input_dir -o out_dir -r -j 4
+dpa run decode.dpaf input_dir -o out_dir -r -j 4
 
 # 多个输入（输出必须是目录）
-dpa run flow.yaml a.bin b.bin c.bin -o out_dir
+dpa run decode.dpaf a.bin b.bin c.bin -o out_dir
 
 # 批量输出到 stdout 时默认不加分隔符（保证二进制链逐字节完整）；
 # 需要显式分隔文本输出时用 --batch-separator。分隔符按原样插入在两次输出之间，
@@ -144,13 +144,13 @@ dpa run flow.yaml a.bin b.bin c.bin -o out_dir
 # （并行工作线程，输出确定；-r 递归时顺序跟随目录遍历序，非字典序）。
 # 文本场景如需可读归属，可加 --batch-label，在每段输出前打印 "==> <输入>" 行
 # （同样默认关闭，不影响二进制链）
-dpa run flow.yaml a.bin b.bin --batch-separator $'\n---\n' --batch-label
+dpa run decode.dpaf a.bin b.bin --batch-separator $'\n---\n' --batch-label
 
 # 从标准输入读取（'-' 或省略输入参数）
-echo "48656C6C6F" | dpa run flow.yaml
+echo "48656C6C6F" | dpa run decode.dpaf
 
 # 写入文件，以 hex 渲染
-dpa run flow.yaml input.bin -o out.txt --output-format hex
+dpa run decode.dpaf input.bin -o out.txt --output-format hex
 
 # 查看操作
 dpa list
@@ -163,7 +163,7 @@ dpa --lang zh-CN list
 DPA_LANG=zh dpa list
 
 # 运行前打印每步的输入→输出估算（仅提示，输出到 stderr）
-dpa run flow.yaml input.bin --explain
+dpa run decode.dpaf input.bin --explain
 
 # 生成 shell 补全脚本
 dpa --generate-completion powershell > dpa-completion.ps1
@@ -251,7 +251,7 @@ steps:
 | 位置 | 作用 | 示例 |
 |---|---|---|
 | 数据层操作 `dpa:hex:encode` / `dpa:hex:decode` | 流程中的一步，把字节转成 hex 文本（或转回） | `steps: [- op: dpa:hex:encode]` |
-| 管道末端渲染 `output: hex` / `--output-format hex` | 只影响流程**最终输出字节**的显示方式，不作用于每一步 | `dpa run flow.yaml in -o out --output-format hex` |
+| 管道末端渲染 `output: hex` / `--output-format hex` | 只影响流程**最终输出字节**的显示方式，不作用于每一步 | `dpa run decode.dpaf in -o out --output-format hex` |
 
 在 `dpa:hex:encode` 之上再叠加 `--output-format hex`，会把已经是 hex 文本的结果
 再编码一次（hex 的 hex）。要看某一步的中间结果，用 `--to-step N` 截断流程，
@@ -280,8 +280,21 @@ steps:
 print(out)  # b"68656c6c6f"
 ```
 
-模块导出 `run`、`run_batch`、`run_file`、`list_ops`、`op`、`run_op` 与
-`inspect`。
+模块导出 `run`、`run_batch`、`run_file`、`run_file_stream`、`open_stream`、
+`StreamSession`、`list_ops`、`op`、`run_op`、`inspect`、`flow_to_dict`、
+`flow_to_yaml` 与 `load_plugins`。
+`run_batch(flow, items, output_format=None)` 及流式入口可直接接收 flow 文本或
+`{"steps": [...]}` dict（无需再转 YAML）。
+`run`、`run_batch`、`run_file_stream`、`open_stream` 会话、`run_op`、`inspect`、
+`flow_to_dict`、`flow_to_yaml` 在执行引擎工作时释放 GIL，长耗时操作不会阻塞同进程中
+的其他 Python 线程。
+
+`run_file_stream(flow, input_path, output_path, output_format=None)` 以增量方式
+执行文件到文件的流水线（不整块读入、原子提交输出）。推送式流式处理可用
+`open_stream(flow, output_format=None)` 获取 `StreamSession`：每块调用
+`session.feed(chunk)`（返回该块产出的 `bytes`），结束时调用一次
+`session.finish()`（返回尾块），`session.finished` 表示会话状态。会话不支持包含
+`dpa:fork` 的 flow（fork 需要整块输入）。
 
 ### 单操作执行：`run_op`
 
@@ -321,15 +334,52 @@ print(b)  # b'cba'
 五种；`json` / `yaml` 返回 Python `dict` / `list`，`hex` 用共享 hex 解析器校验文本
 （见 [OPERATION_CONTRACT.zh-CN.md](OPERATION_CONTRACT.zh-CN.md)）。
 
+### 流程文档转换：`flow_to_dict` / `flow_to_yaml`
+
+```python
+doc = dpa.flow_to_dict("""
+name: demo
+steps:
+  - op: dpa:base64:decode
+  - op: dpa:hex:encode
+""")
+# {'name': 'demo', 'steps': [{'op': 'dpa:base64:decode'},
+#                            {'op': 'dpa:hex:encode'}]}
+text = dpa.flow_to_yaml({"name": "demo", "steps": [{"op": "dpa:hex:encode"}]})
+```
+
+`flow_to_dict(flow)` 解析流程文本（块式 YAML 或 JSON）或 `{steps: [...]}` 字典，
+返回规范化的文档字典；`flow_to_yaml(flow)` 输出块式 YAML，可被引擎重新解析为
+同一文档。两者都走引擎自己的 YAML 读写器，支持完整文档字段（`name`、
+`description`、`output`、`meta`、`steps`），`meta` 存在时补齐
+`meta.schema_version`，省略空的 `args`，并允许 `steps` 为空列表；算子名在真正
+执行时才解析。
+
+### 插件：`load_plugins`
+
+```python
+n = dpa.load_plugins(r"C:\path\to\plugins")  # 返回新增的 op 数量
+out = dpa.run("steps:\n  - op: plugin:demo:rot\n", b"HELLO")
+```
+
+`load_plugins(path)` 加载显式目录下的每个 `.dll` / `.so` / `.dylib`（不做隐式
+发现，与 CLI 的 `--plugins <dir>` 策略一致），把插件 op 追加进进程级注册表并
+返回新增 op 数。路径不存在或不是目录时抛 `RuntimeError`；同一库重复加载是空
+操作；重名 op 跳过并在 stderr 给出警告。首次加载的信任清单写入该目录下的
+`.dpa-plugin-hashes.json`（详见 [docs/PLUGIN.zh-CN.md](docs/PLUGIN.zh-CN.md)）。
+
 ## 文档
 
-- [PLAN.md](PLAN.zh-CN.md) - 范围、架构与路线图
+- [DESIGN.md](DESIGN.zh-CN.md) - 范围、架构与版本约定
 - [OPERATION_CONTRACT.md](OPERATION_CONTRACT.zh-CN.md) - 操作命名、参数与类型规则
 - [docs/op-semantics.md](docs/op-semantics.zh-CN.md) - 算子语义规范、与主流工具的对齐项及有意差异
+- [docs/ops-reference.zh-CN.md](docs/ops-reference.zh-CN.md) - 全部内置操作的自动生成速查（`dpa list` / `dpa ops` 输出）
 - [docs/WASM.md](docs/WASM.zh-CN.md) - WebAssembly 绑定的 API、构建步骤与限制
 - [docs/PLUGIN.md](docs/PLUGIN.zh-CN.md) - 插件 ABI
 - [docs/RECIPE_CONVERT.md](docs/RECIPE_CONVERT.zh-CN.md) - CyberChef recipe 转换边界
-- [docs/FUZZ_ROADMAP.md](docs/FUZZ_ROADMAP.zh-CN.md) - 解析器模糊测试计划
+- [docs/FUZZING.md](docs/FUZZING.zh-CN.md) - 解析器与编解码属性测试覆盖
+- [docs/RELEASE_CHECKLIST.zh-CN.md](docs/RELEASE_CHECKLIST.zh-CN.md) - 打 tag 前的门禁检查单
+- [docs/benchmarks.zh-CN.md](docs/benchmarks.zh-CN.md) - 代表性操作的吞吐基线
 - [CONTRIBUTING.md](CONTRIBUTING.zh-CN.md)、[SECURITY.md](SECURITY.zh-CN.md)、[CHANGELOG.md](CHANGELOG.md)
 
 除变更日志外，以上每份文档都有英文原件（`*.md`）。
@@ -357,7 +407,7 @@ print(b)  # b'cba'
 - KDF 边界：`pbkdf2` 的 iterations 超过 `u32::MAX` 时直接拒绝，
   不再静默截断（溢出可能把迭代次数归零）；派生长度上限 1 GiB；`hkdf` 遵守 RFC 5869
   的 255 块限制。超出任一上限都会报清晰错误。
-- `.dpaflow` 包格式及其 manifest API 作为流程分享的基础保留在库中；对应的 CLI 面在
+- `.dpaflow` 包格式及其 manifest API 可用于库调用；对应的 CLI 面在
   1.0 中禁用，且不做任何网络请求。
 - `dpa run -e <YAML>` 用于内联传入流程，是给生成 YAML 的脚本与 CI 用的，不适合手敲。
 - Unix 管道是一等输入源与输出汇：stdout/stderr 保持干净（无进度条、无颜色转义），
@@ -376,7 +426,7 @@ print(b)  # b'cba'
   数的消费者意外（如 `dpa op sha256`）。管道前先设置
   `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`
   （无 BOM 的 UTF-8），或用 `cmd /c` 配合 `chcp 65001` 重定向，或干脆不走管道：以
-  位置参数传入文件（`dpa run flow.yaml in.bin`）。
+  位置参数传入文件（`dpa run decode.dpaf in.bin`）。
 - cmd.exe 默认使用传统 ANSI/OEM 代码页（中文 Windows 为 GBK）；先运行 `chcp 65001`
   以免 dpa 的 UTF-8 输出被错误渲染。dpa 检测到控制台代码页不是 65001（且 stdout 是
   真实控制台，不是管道或重定向）时，会向 stderr 打印一次该提示；脚本与管道场景保持
@@ -391,7 +441,7 @@ print(b)  # b'cba'
   与 `SHA256` 校验文件。
 - 发布冒烟门禁（Windows）：`powershell -ExecutionPolicy Bypass -File scripts\release_smoke.ps1`
   对已构建的二进制断言 `--version`、`--help`、一个基本 op、一个流程运行与错误退出码；
-  纯开发侧脚本，不执行 tag、打包或发布。
+  仅用于本地验证，不执行 tag、打包或发布。
 - 推送 `v*` tag（如 `git tag v1.0.0 && git push origin v1.0.0`）触发
   [.github/workflows/release.yml](.github/workflows/release.yml)，把带校验文件的
   预编译归档附加到 GitHub Release，文件名即目标平台三元组：
@@ -429,13 +479,13 @@ dpa 1.0.0 (commit <short-sha>, YYYY-MM-DD)
   `scripts\release.ps1` 在打包构建前也会 touch `build.rs`；CI 还会校验嵌入提交与打
   tag 的提交一致。
 
-## 路线图
+## 版本与兼容性
 
 `1.0.0` 是首个稳定版本。从该版本起，flow 格式、操作标识与 CLI 面视为稳定；见
-[OPERATION_CONTRACT.md](OPERATION_CONTRACT.md)。
+[OPERATION_CONTRACT.md](OPERATION_CONTRACT.zh-CN.md) 与
+[docs/API_CONTRACT.md](docs/API_CONTRACT.zh-CN.md)。
 
 - **1.x**：只做加法——新增操作、新增可选参数、新增输出形态与性能优化。改变流程文件
   或操作名的含义需要 `2.0`。
-- **后续**：更多一方插件、发布到 crates.io，以及延后的流程分享面。
 
-方向与待定问题记录在 [PLAN.md](PLAN.md)；已发布的变化记录在 [CHANGELOG.md](CHANGELOG.md)。
+已发布的变化记录在 [CHANGELOG.md](CHANGELOG.md)。
