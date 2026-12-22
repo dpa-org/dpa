@@ -61,7 +61,10 @@ Supply chain (network needed):
       Linux x86_64 glibc / musl, Linux arm64 musl, macOS universal), checksums
       present, and `dpa --version` in a downloaded archive shows the tagged
       commit.
-- [ ] `cargo publish -p dpa` (publishes `dpa` 1.0.0 from the tagged commit).
+- [ ] crates.io publish is automatic: `.github/workflows/release.yml` publishes
+      `dpa` for stable tags through crates.io Trusted Publishing after the
+      `release` environment's required reviewer approves it. Manual fallback:
+      `cargo publish -p dpa --locked` from the tagged commit.
 - [ ] Confirm `cargo install dpa` works from a clean shell after the index
       updates.
 

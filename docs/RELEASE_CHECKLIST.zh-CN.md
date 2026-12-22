@@ -58,7 +58,9 @@ Python 解释器）：
 - [ ] 核对 GitHub Release：六个归档齐全（Windows x86_64 / arm64、Linux x86_64
       glibc / musl、Linux arm64 musl、macOS 通用），校验文件齐全，下载的归档里
       `dpa --version` 显示的提交与 tag 一致。
-- [ ] `cargo publish -p dpa`（从打了 tag 的提交发布 `dpa` 1.0.0）。
+- [ ] crates.io 发布由 `.github/workflows/release.yml` 自动完成：稳定 tag 在
+      `release` 环境 Required reviewers 确认后，通过 crates.io Trusted Publishing
+      发布 `dpa`。手动兜底：从打了 tag 的提交执行 `cargo publish -p dpa --locked`。
 - [ ] 索引更新后，在干净 shell 中确认 `cargo install dpa` 可用。
 
 ## 4. 发布之后
