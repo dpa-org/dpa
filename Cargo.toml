@@ -135,7 +135,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 # only under `cli`. Win32 static FFI declarations only; the built binary stays
 # dependency-free.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"], optional = true }
+windows-sys = { version = "0.101", features = ["Win32_System_Console"], optional = true }
 
 [dev-dependencies]
 # N3: property tests for parser surfaces (pem/hex/base64/asn1/json round-trips
