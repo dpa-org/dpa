@@ -106,7 +106,7 @@ clap = { version = "4", optional = true }
 clap_complete = { version = "4", optional = true }
 libloading = "0.9"
 rayon = "1.10"
-walkdir = "2"
+walkdir = "3"
 # bzip2 (pure Rust backend by default; host-only, see compress.rs cfg gate)
 bzip2 = { version = "0.6" }
 
